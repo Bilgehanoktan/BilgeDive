@@ -280,8 +280,27 @@ class HybridModelRouter:
             if not api_key:
                 errors.append(f"{spec.tier}/{spec.name}: {spec.api_key_env} boş")
                 continue
+            if spec.provider_type == "anthropic":
+                model = spec.vision_model if (screenshot_b64 and spec.vision_model) else spec.plan_model
+                try:
+                    raw_json = await self._call_anthropic(
+                        api_key=api_key,
+                        model=model,
+                        user_payload=user_payload,
+                        screenshot_b64=screenshot_b64 if spec.vision_model else None,
+                        timeout_sec=timeout_sec,
+                    )
+                    return self._parse_action(
+                        raw_json,
+                        route=f"{spec.name}/{model}",
+                        tier_name=spec.tier,
+                    )
+                except Exception as exc:
+                    errors.append(f"{spec.tier}/{spec.name}: {exc}")
+                continue
+
             if spec.provider_type != "openai_compatible" or not spec.base_url:
-                errors.append(f"{spec.tier}/{spec.name}: adaptör henüz pasif ({spec.provider_type})")
+                errors.append(f"{spec.tier}/{spec.name}: desteklenmeyen adaptör ({spec.provider_type})")
                 continue
 
             model = spec.vision_model if (screenshot_b64 and spec.vision_model) else spec.plan_model
@@ -394,6 +413,46 @@ class HybridModelRouter:
         resp.raise_for_status()
         content = resp.json()["choices"][0]["message"]["content"]
         return self._extract_json_dict(content)
+
+    async def _call_anthropic(
+        self,
+        api_key: str,
+        model: str,
+        user_payload: str,
+        screenshot_b64: str | None,
+        timeout_sec: float,
+    ) -> dict[str, Any]:
+        url = "https://api.anthropic.com/v1/messages"
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        content_blocks: list[dict[str, Any]] = []
+        if screenshot_b64:
+            content_blocks.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": screenshot_b64,
+                    },
+                }
+            )
+        content_blocks.append({"type": "text", "text": user_payload})
+        body = {
+            "model": model,
+            "max_tokens": 1024,
+            "temperature": 0.0,
+            "system": SYSTEM_PROMPT,
+            "messages": [{"role": "user", "content": content_blocks}],
+        }
+        resp = await self._client.post(url, headers=headers, json=body, timeout=timeout_sec)
+        resp.raise_for_status()
+        blocks = resp.json().get("content", [])
+        text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        return self._extract_json_dict(text)
 
     @staticmethod
     def _extract_json_dict(raw_text: str) -> dict[str, Any]:

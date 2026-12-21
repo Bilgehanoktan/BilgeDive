@@ -37,6 +37,8 @@ voice = [
 
 [project.scripts]
 bilgedive = "bilgedive.cli:main"
+bilgedive-gui = "bilgedive.main_gui:main"
+bilgedive-audit = "bilgedive.observability.audit_web:run_audit_server"
 
 [tool.setuptools.packages.find]
 where = ["core"]

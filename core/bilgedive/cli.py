@@ -14,6 +14,7 @@ import httpx
 
 from bilgedive import __version__
 from bilgedive.control.deskdive_mcp import DeskDiveMCPExecutor, resolve_deskdive_binary
+from bilgedive.dev_bridge.agent_delegator import AgentDelegator
 from bilgedive.dev_bridge.github_bridge import GitHubBridge
 from bilgedive.safety.policy_engine import PolicyConfig, PolicyEngine
 
@@ -42,6 +43,15 @@ def _ollama_models() -> list[str]:
 def cmd_doctor(workspace: Path) -> int:
     gh_status = GitHubBridge(workspace).status()
     deskdive_bin = resolve_deskdive_binary(workspace)
+    delegator = AgentDelegator(workspace=workspace, policy=PolicyEngine(PolicyConfig()))
+
+    def _has_module(mod_name: str) -> bool:
+        try:
+            __import__(mod_name)
+            return True
+        except Exception:
+            return False
+
     report = {
         "bilgedive_version": __version__,
         "workspace": str(workspace),
@@ -53,6 +63,14 @@ def cmd_doctor(workspace: Path) -> int:
             "npx": bool(shutil.which("npx")),
             "deskdive": bool(deskdive_bin),
         },
+        "runtime_modules": {
+            "PySide6": _has_module("PySide6"),
+            "qasync": _has_module("qasync"),
+            "fastapi": _has_module("fastapi"),
+            "faster_whisper": _has_module("faster_whisper"),
+            "sounddevice": _has_module("sounddevice"),
+        },
+        "external_agents": delegator.discover_available(),
         "deskdive_path": deskdive_bin,
         "ollama_models": _ollama_models(),
         "git": {

@@ -173,3 +173,51 @@ async def test_hybrid_mode_escalates_to_cloud_free_then_paid(monkeypatch: pytest
     assert action.tier_name == "cloud_free"
     assert action.model_route == "gemini_free/gemini-2.5-flash"
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_pro_max_uses_anthropic_native_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.anthropic.com"
+        assert request.headers["x-api-key"] == "sk-ant-test"
+        return httpx.Response(
+            200,
+            json={
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {"is_final": True, "tool": "", "args": {}, "rationale": "Claude tamamladı"}
+                        ),
+                    }
+                ]
+            },
+        )
+
+    cfg = HybridRouterConfig(
+        active_mode=RoutingMode.PRO_MAX,
+        cloud_paid_enabled=True,
+        allow_paid_escalation=True,
+        cloud_paid_providers=[
+            CloudProviderSpec(
+                name="anthropic_paid",
+                tier="cloud_paid",
+                base_url="",
+                api_key_env="ANTHROPIC_API_KEY",
+                plan_model="claude-sonnet-4-6",
+                provider_type="anthropic",
+            )
+        ],
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    router = HybridModelRouter(cfg, http_client=client)
+    ctx = TaskContext(task_id="t5", goal="Mimari incele", mode=RoutingMode.PRO_MAX)
+    obs = Observation(active_window="VS Code", process_name="code.exe", uia_tree={"id": "editor"})
+    action = await router.plan_next(ctx, obs)
+
+    assert action.tier_name == "cloud_paid"
+    assert action.model_route == "anthropic_paid/claude-sonnet-4-6"
+    assert action.is_final is True
+    await client.aclose()

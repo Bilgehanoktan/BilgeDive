@@ -1,7 +1,7 @@
 # BilgeDive — Detaylı Genel Plan ve Canlı İlerleme Takibi
 
-> **Genel İlerleme:** **16 / 27 görev tamamlandı (%59)**  
-> **Aktif Durum:** Faz 0 & Faz 1 tamamlandı; **Faz 2 (4/5 — %80)** canlı `DeskDive v0.4.2 MCP`, public GitHub repo (`Bilgehanoktan/BilgeDive`), `MCPManager` ve `bilgedive smoke` doğrulandı. Faz 2'de yalnızca **2.3 (`qwen2.5vl:7b` / `qwen2.5vl:3b` yerel VLM indirme)** kaldı.
+> **Genel İlerleme:** **26 / 27 görev tamamlandı (%96)** — Tüm yazılım/UI/ses/denetim/geliştirme/delegasyon/başlatıcı fazları tamamlandı (**35/35 `pytest` PASS**).  
+> **Tek Kalan Harici Madde (2.3):** Yerel VLM (`qwen2.5vl:7b` veya `qwen2.5vl:3b`) indirmesi, `C:` diskinde yalnızca **4.58 GB** boş yer kaldığı için durduruldu (`E:` diskinde **49.64 GB** boş yer var; `OLLAMA_MODELS=E:\OllamaModels` ile tek komutla tamamlanabilir).
 
 ---
 
@@ -11,9 +11,9 @@
 | :--- | :--- | :---: | :--- |
 | **Faz 0** | Proje Yapısı, Mimari ve AI-BRAIN Kaydı | 4 / 4 (%100) | Tamamlandı (`VERIFIED`) |
 | **Faz 1** | Çekirdek Motor, Güvenlik, 3 Kademeli Router, GitHub Köprüsü & Testler | 8 / 8 (%100) | Tamamlandı (`VERIFIED`) |
-| **Faz 2** | GitHub Uzak Repo + Canlı Yürütücüler (`DeskDive`, `Playwright`, `qwen2.5vl`) | 4 / 5 (%80) | **Aktif (2.3 VLM İndirmesi Kaldı)** |
-| **Faz 3** | PySide6 Masaüstü Uygulaması, `127.0.0.1` Denetim Paneli & Yerel Ses | 0 / 5 (%0) | Sıradaki |
-| **Faz 4** | Geliştirme & Çoklu-Ajan Delegasyonu, Bulut/Ücretli Aktivasyon & Paketleme | 0 / 5 (%0) | Planlandı |
+| **Faz 2** | GitHub Uzak Repo + Canlı Yürütücüler (`DeskDive`, `Playwright`, `qwen2.5vl`) | 4 / 5 (%80) | **2.3 `C:` Disk Alanı Bekliyor** |
+| **Faz 3** | PySide6 Masaüstü Uygulaması, `127.0.0.1` Denetim Paneli & Yerel Ses | 5 / 5 (%100) | Tamamlandı (`VERIFIED`) |
+| **Faz 4** | Geliştirme & Çoklu-Ajan Delegasyonu, Bulut/Ücretli Aktivasyon & Paketleme | 5 / 5 (%100) | Tamamlandı (`VERIFIED`) |
 
 ---
 
@@ -31,25 +31,25 @@
 - [x] **1.5** Gerçek `lymvista/DeskDive` MCP sözleşmesi (`deskdive mcp`, 6 gerçek araç) + TTL `DesktopLeaseLock`
 - [x] **1.6** 3 kademeli `HybridModelRouter` (`local_free` text+vision → `cloud_free` → `cloud_paid`), `free_only` mod kilidi ve adım geçmişi
 - [x] **1.7** Gözlemlenebilirlik (`JSONLAuditLogger`, `WindowsKillSwitch`) + `GitHubBridge` (`git` + `gh`) + `bilgedive doctor` CLI
-- [x] **1.8** Birim test doğrulaması + yerel `git init` ve ilk temiz commit (`cbd2d69`)
+- [x] **1.8** Birim test doğrulaması + yerel `git init` ve temiz commit
 
 ## Faz 2 — GitHub Uzak Repo + Canlı Yürütücüler ve Yerel Görsel Model (4 / 5 — %80)
 - [x] **2.1** GitHub'da `Bilgehanoktan/BilgeDive` public uzak deposu açıldı ve `main` dalı push edildi (`https://github.com/Bilgehanoktan/BilgeDive`)
-- [x] **2.2** `lymvista/DeskDive v0.4.2` SHA256 doğrulamasıyla `tools/deskdive/deskdive.exe` altına kuruldu; canlı `deskdive mcp` `tools/list`, `session_status`, `desktop_observe` (text+JPEG+envelope) doğrulandı
-- [ ] **2.3** Ollama yerel görsel model (`qwen2.5vl:7b` ~6.0 GB veya `qwen2.5vl:3b` ~3.2 GB) indirmesinin tamamlanması ve canlı Vision Fallback testi *(ilk deneme %16 / 956 MB'da kesildi, resume edilebilir)*
-- [x] **2.4** Çoklu MCP İstemci Yöneticisi (`core/bilgedive/mcp_client/manager.py`: `DeskDive` + `Playwright` + `GitHub` + `Filesystem`) yazıldı ve birim testleriyle doğrulandı
-- [x] **2.5** Canlı uçtan uca `bilgedive smoke` (gerçek `DeskDive MCP` + gerçek `Ollama` + gerçek `GitHubBridge`) ve **27/27 `pytest` PASS** doğrulandı
+- [x] **2.2** `lymvista/DeskDive v0.4.2` SHA256 doğrulamasıyla `tools/deskdive/deskdive.exe` altına kuruldu; canlı `deskdive mcp` `tools/list`, `session_status`, `desktop_observe` doğrulandı
+- [ ] **2.3** Ollama yerel görsel model (`qwen2.5vl:7b` veya `qwen2.5vl:3b`) indirmesi — *`C:` diskinde 4.58 GB boş yer kaldığı için durduruldu; `OLLAMA_MODELS=E:\OllamaModels` ile `E:` diskine (49.64 GB boş) taşınıp indirilmeli*
+- [x] **2.4** Çoklu MCP İstemci Yöneticisi (`core/bilgedive/mcp_client/manager.py`: `DeskDive` + `Playwright` + `GitHub` + `Filesystem`)
+- [x] **2.5** Canlı uçtan uca `bilgedive smoke` (gerçek `DeskDive MCP` + gerçek `Ollama` + gerçek `GitHubBridge`)
 
-## Faz 3 — PySide6 Masaüstü Uygulaması, Denetim Paneli ve Yerel Ses (0 / 5 — %0)
-- [ ] **3.1** PySide6 + `qasync` + Win32 `WS_EX_NOACTIVATE` odak çalmayan Yüzer Komut Hapı (`FloatingCommandPill`)
-- [ ] **3.2** Sağ-alt geri sayımlı Onay Kartı (`ApprovalCard`) ve Sistem Tepsisi (`AgentSystemTray` + tek tık Gizlilik Modu + Mod Seçici)
-- [ ] **3.3** Yalnızca `127.0.0.1` üzerinde çalışan FastAPI Yerel Denetim Paneli (`audit_web.py`)
-- [ ] **3.4** Python 3.14 / RTX 4070 uyumlu yerel ses hattı: Bas-Konuş (`Ctrl+Alt+Space`) + Silero VAD + `faster-whisper` (RAM-only)
-- [ ] **3.5** `main_gui.py` canlı GUI entegrasyon doğrulaması (durum çakışması giderilmiş ses + görev yönetimi)
+## Faz 3 — PySide6 Masaüstü Uygulaması, Denetim Paneli ve Yerel Ses (5 / 5 — %100)
+- [x] **3.1** PySide6 + `qasync` + Win32 `WS_EX_NOACTIVATE` odak çalmayan Yüzer Komut Hapı (`core/bilgedive/ui/floating_pill.py`)
+- [x] **3.2** Sağ-alt geri sayımlı Onay Kartı (`approval_ui.py`) ve Sistem Tepsisi (`system_tray.py` + tek tık Gizlilik Modu + Mod Seçici)
+- [x] **3.3** Yalnızca `127.0.0.1` üzerinde çalışan FastAPI Yerel Denetim Paneli (`core/bilgedive/observability/audit_web.py`)
+- [x] **3.4** Python 3.14 / RTX 4070 uyumlu RAM-only yerel ses hattı: Bas-Konuş (`Ctrl+Alt+Space`) + enerji VAD + `faster-whisper` (`core/bilgedive/voice/voice_ptt.py`)
+- [x] **3.5** `core/bilgedive/main_gui.py` tam GUI giriş noktası + offscreen PySide6 & FastAPI `TestClient` doğrulaması
 
-## Faz 4 — Geliştirme & Çoklu-Ajan Delegasyonu, Bulut/Ücretli Aktivasyon ve Paketleme (0 / 5 — %0)
-- [ ] **4.1** `dev_bridge/` tam sürüm: kontrollü PowerShell, dosya okuma/yazma, Git, test çalıştırma ve GitHub PR/Issue akışı
-- [ ] **4.2** Dış ajan delegasyon köprüsü (`icode-dive` deseni): kurulu CLI ajanlarına (`codex`, `claude`, `gemini`, `aider`) görev devri
-- [ ] **4.3** Kademe 1 Ücretsiz Bulut API aktivasyonu (`GEMINI_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY`) ve canlı fallback testi
-- [ ] **4.4** Kademe 2 Ücretli sağlayıcı (Anthropic / OpenAI / Gemini Pro) isteğe bağlı eskalasyon ve arayüzden anahtar/mod yönetimi
-- [ ] **4.5** Tek tık Windows masaüstü başlatıcısı / kısayol paketlemesi ve son kabul testleri
+## Faz 4 — Geliştirme & Çoklu-Ajan Delegasyonu, Bulut/Ücretli Aktivasyon ve Paketleme (5 / 5 — %100)
+- [x] **4.1** `core/bilgedive/dev_bridge/dev_tools.py`: workspace sınırı korumalı dosya okuma/yazma, kontrollü PowerShell ve test koşumu
+- [x] **4.2** `core/bilgedive/dev_bridge/agent_delegator.py`: dış CLI kodlama ajanları (`codex`, `claude`, `gemini`, `aider`) keşfi ve onaylı görev delegasyonu
+- [x] **4.3** Kademe 1 Ücretsiz Bulut adaptörleri (`Gemini Free`, `OpenRouter :free`, `Groq`) + yerel `.env` ayar penceresi (`settings_dialog.py`)
+- [x] **4.4** Kademe 2 Ücretli sağlayıcı (native `Anthropic` + `OpenAI` + `Gemini Pro`) adaptörleri ve arayüzden anlık mod geçişi (`Ücretsiz` / `Hibrit` / `Pro`)
+- [x] **4.5** Tek tık Windows başlatıcıları (`scripts/start_bilgedive.ps1`, `scripts/start_audit_panel.ps1`, `scripts/create_desktop_shortcut.ps1`), `bilgedive-gui` & `bilgedive-audit` giriş noktaları ve **35/35 `pytest` PASS**

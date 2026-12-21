@@ -1,45 +1,43 @@
 # BilgeDive
 
-**BilgeDive**, Windows üzerinde **OpenAI Skydive** benzeri gerçek zamanlı masaüstü/uygulama kontrolünü, yazılım geliştirme ve çoklu-ajan orkestrasyonuyla birleştiren **hibrit (ücretsiz öncelikli, ücretliye genişleyebilir)** açık kaynak tabanlı kişisel yapay zekâ işletim katmanıdır.
+**BilgeDive**, Windows üzerinde **OpenAI Skydive** benzeri gerçek zamanlı masaüstü/uygulama kontrolünü, yazılım geliştirme, GitHub iş akışları ve dış yapay zekâ ajanlarına görev devretme yetenekleriyle birleştiren **ücretsiz öncelikli, ücretliye genişleyebilir 3 kademeli hibrit** masaüstü yapay zekâ uygulamasıdır.
 
-## Temel İlkeler
+## Öne Çıkan Yetenekler
 
-1. **Hazır Yapıları Birleştir (Composable):** Tekerleği baştan icat etmek yerine en iyi açık kaynak yapı taşlarını (Ollama, MCP ekosistemi, Windows UI Automation / `Windows-MCP`, Playwright, `faster-whisper`, LiteLLM/OpenAI-uyumlu router) temiz arayüzlerle birleştirir.
-2. **Önce Ücretsiz, Gerekirse Ücretli (3 Kademeli Hibrit Router):**
-   - **Kademe 0 (Yerel Ücretsiz):** RTX 4070 (8 GB VRAM) üzerinde Ollama (`qwen2.5-coder:7b`, `qwen2.5-vl:7b`) + yerel ses (`faster-whisper`, `edge-tts`/`piper`).
-   - **Kademe 1 (Ücretsiz Bulut API):** Gemini Free Tier, OpenRouter `:free`, Groq.
-   - **Kademe 2 (Ücretli / İsteğe Bağlı):** Claude, Gemini Pro, OpenAI, OpenRouter Paid.
-3. **Hem Kontrol Et Hem Geliştir / Geliştirt:** Windows uygulamalarını ve tarayıcıyı yönetir; doğrudan kod yazar/çalıştırır veya sistemdeki diğer CLI/IDE ajanlarına görev delege eder.
-4. **Güvenlik ve Anlık Kontrol:** Global acil durdurma (`Esc+Esc`), ayarlanabilir onay politikaları ve hassas pencere koruması.
+- **Gerçek `DeskDive v0.4.2` MCP Yürütücüsü + Win32 Gizlilik Kalkanı:** Ekran görüntüsü çekmeden önce kara listedeki süreçleri (`KeePass`, `1Password`, `Bitwarden`) ve hassas pencereleri (bankacılık, şifre, gizli pencere) engeller.
+- **Zorunlu Güvenlik Çekirdeği:** Atlanamayan `POLICY_CHECK` durum makinesi, Tier 0–3 risk motoru, TTL tekil masaüstü kilidi ve global acil durdurma (`Ctrl+Alt+K`).
+- **3 Kademeli Hibrit Model Router:**
+  - **Kademe 0 (Yerel Ücretsiz — Ollama):** `qwen2.5-coder:7b` (kod/plan) + yerel VLM (`qwen2.5vl`)
+  - **Kademe 1 (Ücretsiz Bulut API):** Gemini Free, OpenRouter `:free`, Groq
+  - **Kademe 2 (Ücretli — Yalnız Seçilirse):** Anthropic Claude (native adaptör), Gemini Pro, OpenAI
+- **PySide6 Odak Çalmayan Masaüstü Arayüzü:** Yüzer Komut Hapı (`WS_EX_NOACTIVATE`), geri sayımlı Onay Kartı, Sistem Tepsisi (Gizlilik Modu), `.env` Ayar Diyaloğu ve yalnızca `127.0.0.1` üzerinde çalışan FastAPI Denetim Paneli.
+- **RAM-Only Yerel Sesli Komut:** Bas-Konuş (`Ctrl+Alt+Space`) + enerji VAD + `faster-whisper` (CUDA/CPU otomatik; diske ses yazmaz).
+- **Geliştirme, GitHub ve Çoklu-Ajan Delegasyonu:** Workspace sınırı korumalı `DevBridge`, `GitHubBridge` (`git` + `gh`), Çoklu `MCPManager` (`DeskDive`, `Playwright`, `GitHub`, `Filesystem`) ve dış CLI ajanlarına (`codex`, `claude`, `gemini`, `aider`) onaylı görev devri.
 
-## Klasör Yapısı
+## Hızlı Kullanım (Windows)
 
-```text
-BilgeDive/
-├── AGENTS.md                  # Ajan ve geliştirme kuralları
-├── README.md                  # Proje özeti
-├── docs/
-│   ├── ARCHITECTURE.md        # 5 katmanlı birleşik mimari ve bileşen haritası
-│   └── ROADMAP.md             # Faz bazlı kurulum ve birleştirme yol haritası
-├── config/
-│   ├── models.example.yaml    # 3 kademeli hibrit model router şeması
-│   ├── mcp_servers.example.json # Hazır MCP sunucu bağlantıları (Windows, Playwright vb.)
-│   └── policies.example.yaml  # Güvenlik, onay ve acil durdurma politikaları
-├── core/                      # Python orkestratör, router, kontrol, ses ve dev köprüsü
-│   └── bilgedive/
-│       ├── router/            # Hibrit model yönlendirici & fallback
-│       ├── orchestrator/      # Görev planlama ve yürütme döngüsü
-│       ├── control/           # Windows UIA + Vision fallback + tarayıcı köprüsü
-│       ├── dev_bridge/        # Terminal, git, dosya ve dış ajan delegasyonu
-│       ├── mcp_client/        # Standart MCP istemci yöneticisi
-│       ├── voice/             # Yerel STT/TTS ve ses akışı
-│       └── safety/            # Onay politikaları, kill-switch, denetim kaydı
-├── desktop/                   # Windows masaüstü yüzer overlay arayüzü (Skydive UI)
-├── scripts/                   # Kurulum, ortam doğrulama ve yardımcı betikler
-└── tests/                     # Birim ve entegrasyon testleri
+```powershell
+# Sağlık ve ortam kontrolü
+.\.venv\Scripts\bilgedive.exe doctor --workspace e:\Projeler\BilgeDive
+
+# Canlı DeskDive + Ollama + GitHub salt-okunur duman testi
+.\.venv\Scripts\bilgedive.exe smoke --workspace e:\Projeler\BilgeDive
+
+# Masaüstü uygulamasını başlat (Yüzer Hap + Sistem Tepsisi + 127.0.0.1 Denetim Paneli)
+.\scripts\start_bilgedive.ps1
+
+# Sesli giriş (Ctrl+Alt+Space) ile başlat
+.\scripts\start_bilgedive.ps1 -Voice
+
+# Masaüstü kısayolu oluştur
+.\scripts\create_desktop_shortcut.ps1
+
+# Tüm otomatik testleri çalıştır
+$env:QT_QPA_PLATFORM="offscreen"; .\.venv\Scripts\pytest.exe -v
 ```
 
-## Durum
+## Dokümantasyon
 
-- **Aktif Faz:** Faz 0 — Temel yapı, mimari sözleşmeler ve konfigürasyon şemaları kuruldu.
-- **Sıradaki Adım:** Faz 1 — Ücretsiz yerel çekirdek (Python `.venv`, Ollama `qwen2.5-vl:7b`, Hibrit Model Router ve ilk sağlık/test doğrulaması).
+- Mimari: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Detaylı Genel Plan ve Canlı İlerleme: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Geliştirme Kuralları: [AGENTS.md](AGENTS.md)
