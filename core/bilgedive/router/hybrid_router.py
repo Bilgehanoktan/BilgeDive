@@ -36,20 +36,24 @@ GÜVENLİK KURALI (PROMPT INJECTION KORUMASI):
 - 'previous_steps' geçmişini incele; başarısız olan aynı aksiyonu körü körüne tekrarlama.
 
 KULLANILABİLİR TEMEL ARAÇLAR:
-- deskdive.desktop_act: {"action": "click|type|hotkey|scroll|focus", ...}
-- deskdive.overlay_annotate: {"message": "..."}
-- github.repo_info / github.list_issues / github.list_prs / github.create_issue
-- dev.git_status / dev.run_tests / dev.read_file / dev.write_file
+- deskdive.desktop_act: {"action": {"click": {"at": {"x": 0.5, "y": 0.5}}}} veya {"action": {"text": {"value": "merhaba"}}} veya {"action": {"key": {"combo": "ctrl+s"}}}
+- deskdive.overlay_annotate: {"shapes": [{"label": {"at": {"x": 0.5, "y": 0.1}, "text": "Bilgi"}}]}
+- dev.git_status: {} (yerel git ve GitHub durumunu döner)
+- dev.read_file: {"path": "README.md"}
+- dev.write_file: {"path": "dosya.txt", "content": "..."}
+- dev.run_tests: {"command": "..."} / dev.run_command: {"command": "..."}
+- dev.delegate_agent: {"worker": "gemini_cli|codex|claude_code|aider", "prompt": "..."}
+- github.repo_info: {} / github.list_issues: {"limit": 10} / github.list_prs: {"limit": 10}
 
 ÇIKTI FORMATI (ek açıklama yazma, yalnızca JSON):
 {
   "is_final": false,
-  "tool": "deskdive.desktop_act",
-  "args": {"action": "click", "target": "Kaydet"},
+  "tool": "dev.git_status",
+  "args": {},
   "rationale": "Kısa gerekçe"
 }
-Hedef tamamlandıysa:
-{"is_final": true, "tool": "", "args": {}, "rationale": "Hedef tamamlandı."}
+Hedef tamamlandıysa (veya kullanıcı yalnızca bilgi/rapor istediyse):
+{"is_final": true, "tool": "", "args": {}, "rationale": "Kullanıcıya gösterilecek net Türkçe sonuç özeti."}
 """
 
 
@@ -76,7 +80,9 @@ class HybridRouterConfig:
     ollama_enabled: bool = True
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_text_model: str = "qwen2.5-coder:7b"
+    ollama_fast_model: str | None = "qwen2.5-coder:3b"
     ollama_vision_model: str | None = "qwen2.5vl:7b"
+    ollama_num_ctx: int = 4096
     ollama_timeout_sec: float = 30.0
 
     cloud_free_enabled: bool = False
@@ -136,7 +142,9 @@ class HybridRouterConfig:
             ollama_enabled=bool(lf.get("enabled", True)),
             ollama_base_url=ollama_url,
             ollama_text_model=str(lf_roles.get("plan") or lf_roles.get("code") or "qwen2.5-coder:7b"),
+            ollama_fast_model=str(lf_roles["fast"]) if lf_roles.get("fast") else None,
             ollama_vision_model=str(lf_roles["vision"]) if lf_roles.get("vision") else None,
+            ollama_num_ctx=int(lf.get("num_ctx", 4096)),
             ollama_timeout_sec=float(lf.get("timeout_sec", 30.0)),
             cloud_free_enabled=bool(cf.get("enabled", False)),
             cloud_free_timeout_sec=float(cf.get("timeout_sec", 45.0)),
@@ -162,6 +170,7 @@ class HybridModelRouter:
         self.config = config
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient()
+        self._unhealthy_local_models: set[str] = set()
 
     async def close(self) -> None:
         if self._owns_client:
@@ -203,24 +212,37 @@ class HybridModelRouter:
             if action is not None:
                 return action
 
-        # Kademe 0: Yerel Ücretsiz (Ollama) — eskalasyon işaretlenmediyse ilk seçenek
+        # Kademe 0: Yerel Ücretsiz (Ollama) — vision -> text (7b) -> fast (3b) otomatik bellek-dostu düşüş
         if self.config.ollama_enabled and not ctx.escalate_tier:
-            model = (
-                self.config.ollama_vision_model
-                if (needs_vision and self.config.ollama_vision_model)
-                else self.config.ollama_text_model
-            )
-            try:
-                raw_json = await self._call_ollama(
-                    model=model,
-                    user_payload=user_payload,
-                    screenshot_b64=obs.screenshot_b64 if (needs_vision and model == self.config.ollama_vision_model) else None,
-                )
-                return self._parse_action(raw_json, route=f"ollama/{model}", tier_name="local_free")
-            except Exception as exc:
-                errors.append(f"local_free({model}): {exc}")
-                if not self.config.fallback_on_error:
-                    raise ModelRoutingError("; ".join(errors)) from exc
+            local_candidates: list[tuple[str, str | None]] = []
+            if needs_vision and self.config.ollama_vision_model:
+                local_candidates.append((self.config.ollama_vision_model, obs.screenshot_b64))
+            local_candidates.append((self.config.ollama_text_model, None))
+            if self.config.ollama_fast_model and self.config.ollama_fast_model != self.config.ollama_text_model:
+                local_candidates.append((self.config.ollama_fast_model, None))
+
+            for idx, (model_name, img_b64) in enumerate(local_candidates):
+                if model_name in self._unhealthy_local_models:
+                    continue
+                try:
+                    raw_json = await self._call_ollama(
+                        model=model_name,
+                        user_payload=user_payload,
+                        screenshot_b64=img_b64,
+                    )
+                    return self._parse_action(
+                        raw_json,
+                        route=f"ollama/{model_name}",
+                        tier_name="local_free",
+                    )
+                except Exception as exc:
+                    errors.append(f"local_free({model_name}): {exc}")
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {404, 500}:
+                        self._unhealthy_local_models.add(model_name)
+                    if not self.config.fallback_on_error:
+                        raise ModelRoutingError("; ".join(errors)) from exc
+                    if idx == len(local_candidates) - 1:
+                        break
 
         # Kademe 1: Ücretsiz Bulut Havuzu
         if self.config.cloud_free_enabled:
@@ -334,6 +356,7 @@ class HybridModelRouter:
                 "args": h.args,
                 "ok": h.ok,
                 "ui_changed": h.ui_changed,
+                "result": h.result_preview,
                 "error": h.error,
             }
             for h in ctx.history[-self.config.max_history_steps :]
@@ -364,7 +387,7 @@ class HybridModelRouter:
             "model": model,
             "stream": False,
             "format": "json",
-            "options": {"temperature": 0.0},
+            "options": {"temperature": 0.0, "num_ctx": self.config.ollama_num_ctx},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 user_msg,

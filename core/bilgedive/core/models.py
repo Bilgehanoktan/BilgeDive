@@ -74,6 +74,7 @@ class StepRecord:
     model_route: str
     ok: bool
     ui_changed: bool | None = None
+    result_preview: str | None = None
     error: str | None = None
 
 
@@ -96,6 +97,7 @@ class TaskContext:
     max_steps: int = 15
     consecutive_local_failures: int = 0
     escalate_tier: bool = False
+    final_message: str = ""
     history: list[StepRecord] = field(default_factory=list)
     created_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()

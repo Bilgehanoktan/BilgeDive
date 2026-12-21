@@ -1,0 +1,145 @@
+"""DeskDive (masaüstü) + DevBridge (kod/terminal) + GitHubBridge + AgentDelegator birleşik yürütücüsü."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from bilgedive.control.deskdive_mcp import DeskDiveMCPExecutor, get_foreground_window_info
+from bilgedive.core.models import Observation, ProposedAction
+from bilgedive.dev_bridge.agent_delegator import AgentDelegator
+from bilgedive.dev_bridge.dev_tools import DevBridge
+from bilgedive.dev_bridge.github_bridge import GitHubBridge
+from bilgedive.safety.policy_engine import PolicyEngine
+
+
+class CompositeExecutor:
+    """Orkestratörün tüm masaüstü, geliştirme, GitHub ve dış ajan araçlarını tek kapıdan çalıştırır."""
+
+    def __init__(
+        self,
+        workspace: str | Path,
+        policy: PolicyEngine,
+        deskdive: DeskDiveMCPExecutor | None = None,
+    ) -> None:
+        self.workspace = Path(workspace).resolve()
+        self.policy = policy
+        self.deskdive = deskdive
+        self.dev = DevBridge(workspace=self.workspace, policy=policy)
+        self.github = GitHubBridge(repo_path=self.workspace)
+        self.delegator = AgentDelegator(workspace=self.workspace, policy=policy)
+        self._deskdive_ready = False
+
+    async def start(self) -> None:
+        if self.deskdive is not None:
+            try:
+                await self.deskdive.start()
+                self._deskdive_ready = True
+            except Exception:
+                self._deskdive_ready = False
+
+    async def close(self) -> None:
+        if self.deskdive is not None:
+            await self.deskdive.close()
+        self._deskdive_ready = False
+
+    async def observe(self) -> Observation:
+        # 1. Önce gizlilik modunu ve Win32 aktif pencereyi kontrol et
+        if self.policy.global_privacy_mode:
+            return Observation(active_window="", process_name="", privacy_blocked=True)
+
+        fg_title, fg_proc = get_foreground_window_info()
+        pre_obs = Observation(active_window=fg_title, process_name=fg_proc)
+        blocked, _ = self.policy.is_privacy_blocked(pre_obs)
+        if blocked:
+            pre_obs.privacy_blocked = True
+            return pre_obs
+
+        # 2. DeskDive hazırsa canlı gözlem al; paused/hatalıysa Win32 yedeğiyle devam et (çökme yok)
+        if self.deskdive is not None and self._deskdive_ready:
+            try:
+                obs = await self.deskdive.observe()
+                if obs.uia_tree is None:
+                    obs.uia_tree = {
+                        "active_window": obs.active_window,
+                        "process_name": obs.process_name,
+                        "workspace": str(self.workspace),
+                        "deskdive_ready": True,
+                    }
+                return obs
+            except Exception as exc:
+                return Observation(
+                    active_window=fg_title,
+                    process_name=fg_proc,
+                    uia_tree={
+                        "active_window": fg_title,
+                        "process_name": fg_proc,
+                        "workspace": str(self.workspace),
+                        "deskdive_note": str(exc),
+                    },
+                )
+
+        return Observation(
+            active_window=fg_title,
+            process_name=fg_proc,
+            uia_tree={
+                "active_window": fg_title,
+                "process_name": fg_proc,
+                "workspace": str(self.workspace),
+                "deskdive_ready": False,
+            },
+        )
+
+    async def execute(self, action: ProposedAction) -> dict[str, Any]:
+        tool = action.tool
+        args = action.args
+
+        # Masaüstü araçları (DeskDive MCP)
+        if tool.startswith("deskdive."):
+            if self.deskdive is None or not self._deskdive_ready:
+                return {"ok": False, "result": None, "error": "DeskDive MCP aktif değil."}
+            return await self.deskdive.execute(action)
+
+        # GitHub araçları
+        if tool in {"dev.git_status", "github.repo_info"}:
+            st = self.github.status()
+            return {"ok": True, "result": asdict(st), "error": None}
+        if tool == "github.list_issues":
+            try:
+                items = self.github.list_issues(limit=int(args.get("limit", 10)))
+                return {"ok": True, "result": items, "error": None}
+            except Exception as exc:
+                return {"ok": False, "result": None, "error": str(exc)}
+        if tool == "github.list_prs":
+            try:
+                items = self.github.list_prs(limit=int(args.get("limit", 10)))
+                return {"ok": True, "result": items, "error": None}
+            except Exception as exc:
+                return {"ok": False, "result": None, "error": str(exc)}
+
+        # Geliştirme araçları (DevBridge)
+        if tool == "dev.read_file":
+            try:
+                content = self.dev.read_file(str(args["path"]))
+                return {"ok": True, "result": {"content": content}, "error": None}
+            except Exception as exc:
+                return {"ok": False, "result": None, "error": str(exc)}
+        if tool == "dev.write_file":
+            return await self.dev.write_file(str(args["path"]), str(args.get("content", "")))
+        if tool in {"dev.run_command", "dev.run_tests"}:
+            res = await self.dev.run_command(str(args.get("command", "")), tool_name=tool)
+            return {
+                "ok": res.ok,
+                "result": {"returncode": res.returncode, "stdout": res.stdout[:4000]},
+                "error": res.stderr[:1000] if not res.ok else None,
+            }
+
+        # Dış ajan delegasyonu
+        if tool == "dev.delegate_agent":
+            return await self.delegator.delegate(
+                worker_name=str(args.get("worker", "gemini_cli")),
+                prompt=str(args.get("prompt", "")),
+            )
+
+        return {"ok": False, "result": None, "error": f"Bilinmeyen araç: {tool}"}

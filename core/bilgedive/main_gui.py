@@ -16,6 +16,7 @@ from qasync import QEventLoop
 
 from bilgedive.control.deskdive_mcp import DeskDiveMCPExecutor, resolve_deskdive_binary
 from bilgedive.control.lease_lock import DesktopLeaseLock
+from bilgedive.core.composite_executor import CompositeExecutor
 from bilgedive.core.models import AgentState, Observation, ProposedAction, RoutingMode, TaskContext
 from bilgedive.core.orchestrator import HybridOrchestrator
 from bilgedive.observability.audit_logger import JSONLAuditLogger
@@ -99,10 +100,15 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
         binary = resolve_deskdive_binary(workspace) or "deskdive"
         deskdive_cmd = [binary, "mcp"]
 
-    executor = DeskDiveMCPExecutor(
+    deskdive_exec = DeskDiveMCPExecutor(
         command=deskdive_cmd,
         lease_lock=lease_lock,
         policy_engine=policy,
+    )
+    executor = CompositeExecutor(
+        workspace=workspace,
+        policy=policy,
+        deskdive=deskdive_exec,
     )
 
     pill = FloatingCommandPill()
@@ -147,6 +153,7 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
     async def execute_goal(goal: str) -> None:
         kill_event.clear()
         tray.set_active_icon()
+        pill.show_message(f"Çalıştırılıyor: {goal}", is_error=False)
         ctx = TaskContext(
             task_id=f"tsk_{uuid.uuid4().hex[:8]}",
             goal=goal,
@@ -155,9 +162,15 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
             max_steps=args.max_steps,
         )
         try:
-            await orchestrator.run_task(ctx)
+            res = await orchestrator.run_task(ctx)
+            if res.state == AgentState.DONE:
+                summary = res.final_message or f"Tamamlandı ({res.step_index} adım)."
+                pill.show_message(summary, is_error=False)
+            else:
+                pill.show_message(f"Görev durduruldu ({res.state.value}, {res.step_index} adım). Ayrıntı: http://127.0.0.1:{args.audit_port}", is_error=True)
         except Exception as exc:
             pill.set_state(AgentState.ABORTED)
+            pill.show_message(f"Hata: {exc}", is_error=True)
             audit.log_step({"task_id": ctx.task_id, "event": "UNHANDLED_ERROR", "error": str(exc)})
 
     def on_goal_submitted(goal: str) -> None:

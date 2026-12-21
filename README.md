@@ -23,11 +23,14 @@
 # Canlı DeskDive + Ollama + GitHub salt-okunur duman testi
 .\.venv\Scripts\bilgedive.exe smoke --workspace e:\Projeler\BilgeDive
 
-# Masaüstü uygulamasını başlat (Yüzer Hap + Sistem Tepsisi + 127.0.0.1 Denetim Paneli)
-.\scripts\start_bilgedive.ps1
+# Masaüstü uygulamasını çift tıkla başlat (Yüzer Hap + Sistem Tepsisi + 127.0.0.1 Denetim Paneli)
+.\BilgeDive.bat
 
-# Sesli giriş (Ctrl+Alt+Space) ile başlat
-.\scripts\start_bilgedive.ps1 -Voice
+# Veya sesli giriş (Ctrl+Alt+Space) ile başlat
+.\BilgeDive-Sesli.bat
+
+# PowerShell üzerinden başlatmak için:
+.\scripts\start_bilgedive.ps1
 
 # Masaüstü kısayolu oluştur
 .\scripts\create_desktop_shortcut.ps1

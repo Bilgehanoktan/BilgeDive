@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -85,11 +86,13 @@ class FloatingCommandPill(QWidget):
         self.set_model_route("ollama/qwen2.5-coder:7b")
 
     def _setup_window_flags(self) -> None:
+        # WindowDoesNotAcceptFocus KULLANILMAZ; açılışta odak çalmamak için
+        # WA_ShowWithoutActivating + Win32 WS_EX_NOACTIVATE kullanılır, böylece
+        # metin kutusuna tıklandığında klavye ile sorunsuz yazılabilir.
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
-            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -114,8 +117,9 @@ class FloatingCommandPill(QWidget):
         self._set_win32_no_activate(True)
 
     def _build_ui(self) -> None:
-        root_layout = QHBoxLayout(self)
+        root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(12, 12, 12, 12)
+        root_layout.setSpacing(6)
 
         self.pill = QFrame()
         self.pill.setObjectName("pillContainer")
@@ -140,7 +144,7 @@ class FloatingCommandPill(QWidget):
 
         self.input_box = FocusableLineEdit()
         self.input_box.setObjectName("goalInput")
-        self.input_box.setPlaceholderText("BilgeDive görevi yaz... (Ses: Ctrl+Alt+Space)")
+        self.input_box.setPlaceholderText("BilgeDive görevi yaz ve Enter'a bas... (Ses: Ctrl+Alt+Space)")
         self.input_box.returnPressed.connect(self._on_submit)
         self.input_box.focus_requested.connect(self.enable_input_focus)
         self.input_box.focus_released.connect(self.disable_input_focus)
@@ -177,6 +181,25 @@ class FloatingCommandPill(QWidget):
         layout.addWidget(self.stop_btn)
         root_layout.addWidget(self.pill)
 
+        # Görev sonucu / canlı hata mesajı gösteren kapatılabilir alt şerit
+        self.result_bar = QFrame()
+        self.result_bar.setObjectName("resultBar")
+        self.result_bar.setVisible(False)
+        res_layout = QHBoxLayout(self.result_bar)
+        res_layout.setContentsMargins(14, 6, 10, 6)
+        res_layout.setSpacing(8)
+        self.result_label = QLabel("")
+        self.result_label.setObjectName("resultLabel")
+        self.result_label.setWordWrap(True)
+        close_res_btn = QPushButton("✕")
+        close_res_btn.setObjectName("closeResultBtn")
+        close_res_btn.setFixedSize(22, 22)
+        close_res_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        close_res_btn.clicked.connect(lambda: self.result_bar.setVisible(False))
+        res_layout.addWidget(self.result_label, stretch=1)
+        res_layout.addWidget(close_res_btn)
+        root_layout.addWidget(self.result_bar)
+
         self.setStyleSheet(
             """
             #pillContainer {
@@ -184,6 +207,16 @@ class FloatingCommandPill(QWidget):
                 border: 1px solid rgba(148, 163, 184, 75);
                 border-radius: 25px;
             }
+            #resultBar {
+                background-color: rgba(15, 23, 42, 240);
+                border: 1px solid rgba(56, 189, 248, 110);
+                border-radius: 12px;
+            }
+            #resultLabel { color: #E2E8F0; font-size: 12px; }
+            #closeResultBtn {
+                background: transparent; color: #94A3B8; border: none; font-size: 12px; font-weight: 700;
+            }
+            #closeResultBtn:hover { color: #FFFFFF; }
             #statusBadge { color: #F8FAFC; font-size: 12px; font-weight: 600; padding: 2px 6px; }
             #goalInput { background: transparent; border: none; color: #F1F5F9; font-size: 13px; }
             #modeSelector {
@@ -210,6 +243,15 @@ class FloatingCommandPill(QWidget):
             #stopButton:hover { background-color: rgba(220, 38, 38, 245); }
             """
         )
+
+    def show_message(self, text: str, is_error: bool = False) -> None:
+        self.result_label.setText(text[:360])
+        border = "rgba(239, 68, 68, 160)" if is_error else "rgba(56, 189, 248, 120)"
+        self.result_bar.setStyleSheet(
+            f"#resultBar {{ background-color: rgba(15, 23, 42, 242); border: 1px solid {border}; border-radius: 12px; }}"
+        )
+        self.result_bar.setVisible(True)
+        self.adjustSize()
 
     def _position_bottom_center(self) -> None:
         screen = QApplication.primaryScreen()

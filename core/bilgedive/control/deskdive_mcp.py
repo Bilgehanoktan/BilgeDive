@@ -127,6 +127,7 @@ class DeskDiveMCPExecutor:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=16 * 1024 * 1024,  # 16 MB: yüksek çözünürlüklü JPEG JSON-RPC satırları için
         )
 
         await self._send_request(

@@ -128,6 +128,7 @@ class HybridOrchestrator:
                 self._set_state(ctx, AgentState.PLANNING)
                 action = await self._await_cancellable(self.router.plan_next(ctx, obs))
                 if action.is_final:
+                    ctx.final_message = action.rationale
                     self._set_state(ctx, AgentState.DONE)
                     self.audit.log_step(
                         {
@@ -202,6 +203,8 @@ class HybridOrchestrator:
                 elif ok and not repeated_no_effect:
                     ctx.consecutive_local_failures = 0
 
+                raw_result = exec_result.get("result")
+                result_preview = str(raw_result)[:1500] if raw_result is not None else None
                 ctx.history.append(
                     StepRecord(
                         step=ctx.step_index,
@@ -210,6 +213,7 @@ class HybridOrchestrator:
                         model_route=action.model_route,
                         ok=ok,
                         ui_changed=ui_changed,
+                        result_preview=result_preview,
                         error=str(error_msg) if error_msg else None,
                     )
                 )
