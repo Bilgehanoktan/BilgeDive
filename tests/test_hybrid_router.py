@@ -1,0 +1,175 @@
+"""3 kademeli hibrit router (mod kilidi, yerel vision, fallback ve adım hafızası) testleri."""
+
+import json
+import httpx
+import pytest
+
+from bilgedive.core.models import Observation, RoutingMode, StepRecord, TaskContext
+from bilgedive.router.hybrid_router import (
+    CloudProviderSpec,
+    HybridModelRouter,
+    HybridRouterConfig,
+    ModelRoutingError,
+)
+
+
+@pytest.mark.asyncio
+async def test_router_uses_ollama_text_and_passes_step_history() -> None:
+    captured_payload: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/chat"
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["model"] == "qwen2.5-coder:7b"
+        captured_payload.update(json.loads(body["messages"][1]["content"]))
+        return httpx.Response(
+            200,
+            json={
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "is_final": False,
+                            "tool": "deskdive.desktop_act",
+                            "args": {"action": "click", "target": "Kaydet"},
+                            "rationale": "Kaydet butonuna tıkla",
+                        }
+                    )
+                }
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    router = HybridModelRouter(HybridRouterConfig(), http_client=client)
+    ctx = TaskContext(
+        task_id="t1",
+        goal="Dosyayı kaydet",
+        step_index=2,
+        history=[
+            StepRecord(
+                step=1,
+                tool="deskdive.desktop_act",
+                args={"action": "type", "text": "Merhaba"},
+                model_route="ollama/qwen2.5-coder:7b",
+                ok=True,
+                ui_changed=True,
+            )
+        ],
+    )
+    obs = Observation(active_window="Notlar", process_name="notepad.exe", uia_tree={"id": "btn_save"})
+    action = await router.plan_next(ctx, obs)
+
+    assert action.model_route == "ollama/qwen2.5-coder:7b"
+    assert action.tier_name == "local_free"
+    assert len(captured_payload["previous_steps"]) == 1
+    assert captured_payload["previous_steps"][0]["step"] == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_router_uses_local_vision_before_cloud_when_uia_empty() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["model"] == "qwen2.5-vl:7b"
+        assert body["messages"][1]["images"] == ["BASE64IMG"]
+        return httpx.Response(
+            200,
+            json={
+                "message": {
+                    "content": json.dumps(
+                        {"is_final": True, "tool": "", "args": {}, "rationale": "Görsel doğrulandı"}
+                    )
+                }
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    router = HybridModelRouter(HybridRouterConfig(), http_client=client)
+    ctx = TaskContext(task_id="t2", goal="Görsel kontrol", mode=RoutingMode.FREE_ONLY)
+    obs = Observation(active_window="Canvas", process_name="app.exe", uia_tree=None, screenshot_b64="BASE64IMG")
+    action = await router.plan_next(ctx, obs)
+
+    assert action.model_route == "ollama/qwen2.5-vl:7b"
+    assert action.tier_name == "local_free"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_free_only_never_escalates_to_paid_even_when_key_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-paid")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="Ollama down")
+
+    cfg = HybridRouterConfig(
+        active_mode=RoutingMode.FREE_ONLY,
+        allow_paid_escalation=True,
+        cloud_paid_enabled=True,
+        cloud_paid_providers=[
+            CloudProviderSpec(
+                name="openai_paid",
+                tier="cloud_paid",
+                base_url="https://api.openai.com/v1",
+                api_key_env="OPENAI_API_KEY",
+                plan_model="gpt-5",
+            )
+        ],
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    router = HybridModelRouter(cfg, http_client=client)
+    ctx = TaskContext(task_id="t3", goal="Test", mode=RoutingMode.FREE_ONLY)
+    obs = Observation(active_window="Notlar", process_name="notepad.exe", uia_tree={"id": "x"})
+
+    with pytest.raises(ModelRoutingError):
+        await router.plan_next(ctx, obs)
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_hybrid_mode_escalates_to_cloud_free_then_paid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-free-key")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/chat":
+            return httpx.Response(500, text="Ollama error")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "is_final": False,
+                                    "tool": "deskdive.desktop_act",
+                                    "args": {"action": "scroll", "direction": "down"},
+                                    "rationale": "Cloud free fallback",
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    cfg = HybridRouterConfig(
+        active_mode=RoutingMode.HYBRID_FREE_FIRST,
+        cloud_free_enabled=True,
+        cloud_free_providers=[
+            CloudProviderSpec(
+                name="gemini_free",
+                tier="cloud_free",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                api_key_env="GEMINI_API_KEY",
+                plan_model="gemini-2.5-flash",
+            )
+        ],
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    router = HybridModelRouter(cfg, http_client=client)
+    ctx = TaskContext(task_id="t4", goal="Kaydır", mode=RoutingMode.HYBRID_FREE_FIRST)
+    obs = Observation(active_window="Tarayıcı", process_name="chrome.exe", uia_tree={"id": "doc"})
+    action = await router.plan_next(ctx, obs)
+
+    assert action.tier_name == "cloud_free"
+    assert action.model_route == "gemini_free/gemini-2.5-flash"
+    await client.aclose()

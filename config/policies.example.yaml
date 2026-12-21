@@ -1,0 +1,95 @@
+# BilgeDive — Güvenlik, Risk Katmanı (Tier 0–3), Gizlilik ve Acil Durdurma Politikaları
+# Kullanmak için "config/policies.yaml" olarak kopyalayın.
+
+profile: confirm_destructive # step_by_step | confirm_destructive | autonomous
+approval_ttl_sec: 30
+
+kill_switch:
+  hotkey: "Ctrl+Alt+K"
+  secondary_hotkey: "Esc+Esc"
+
+blocked_processes:
+  - keepass.exe
+  - keepassxc.exe
+  - 1password.exe
+  - bitwarden.exe
+  - credentialuibroker.exe
+
+blocked_window_keywords:
+  - "şifre"
+  - "password"
+  - "gizli pencere"
+  - "incognito"
+  - "inprivate"
+  - "internet bankacılığı"
+  - "ödeme"
+  - "checkout"
+
+trusted_processes_for_tier2:
+  - notepad.exe
+  - code.exe
+  - cursor.exe
+  - msedge.exe
+  - chrome.exe
+  - windowsterminal.exe
+
+# Gerçek DeskDive MCP, GitHub ve Geliştirme araç risk katmanları (0: Salt Okunur .. 3: Yüksek Risk)
+tool_tiers:
+  # DeskDive MCP gerçek araçları
+  deskdive.desktop_observe: 0
+  deskdive.session_status: 0
+  deskdive.overlay_annotate: 1
+  deskdive.session_resume: 1
+  deskdive.session_stop: 1
+  deskdive.desktop_act: 2
+  # Geliştirme & GitHub araçları
+  dev.read_file: 0
+  dev.git_status: 0
+  github.repo_info: 0
+  github.list_issues: 0
+  github.list_prs: 0
+  dev.write_file: 2
+  dev.run_tests: 1
+  github.create_issue: 2
+  github.create_pr: 3
+  dev.git_push: 3
+  dev.run_command: 3
+  dev.delete_file: 3
+
+high_risk_keywords:
+  - "sil"
+  - "delete"
+  - "kaldır"
+  - "remove"
+  - "gönder"
+  - "send"
+  - "öde"
+  - "pay"
+  - "satın al"
+  - "buy"
+  - "onayla"
+  - "confirm"
+  - "format"
+  - "force-push"
+  - "--force"
+
+high_risk_hotkeys:
+  - "alt+f4"
+  - "win+r"
+  - "ctrl+shift+delete"
+  - "shift+delete"
+
+external_agents:
+  allowed_workers:
+    - name: codex
+      command: codex
+      enabled: false
+    - name: claude_code
+      command: claude
+      enabled: false
+    - name: gemini_cli
+      command: gemini
+      enabled: false
+    - name: aider
+      command: aider
+      enabled: false

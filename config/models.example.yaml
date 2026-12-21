@@ -1,0 +1,81 @@
+# BilgeDive — 3 Kademeli Hibrit Model Router Şeması
+# Kullanmak için "config/models.yaml" olarak kopyalayın.
+
+active_mode: free_only # free_only | hybrid_free_first | pro_max
+
+routing:
+  max_uia_chars: 12000
+  max_history_steps: 8
+  fallback_on_error: true
+  fallback_on_empty_uia_to_local_vision: true
+  escalate_after_consecutive_failures: 2
+  allow_paid_escalation: false # Yalnız hybrid_free_first / pro_max ile etkinleşir
+
+tiers:
+  # Kademe 0: %100 Ücretsiz Yerel (RTX 4070 8 GB VRAM - Ollama)
+  local_free:
+    enabled: true
+    provider: ollama
+    base_url_env: OLLAMA_BASE_URL
+    default_base_url: http://127.0.0.1:11434
+    timeout_sec: 30.0
+    roles:
+      fast: qwen2.5-coder:3b
+      code: qwen2.5-coder:7b
+      plan: qwen2.5-coder:7b
+      vision: qwen2.5-vl:7b # Faz 2'de ollama pull ile eklenecek
+
+  # Kademe 1: Ücretsiz Bulut API Havuzu (Anahtar girilince otomatik açılır)
+  cloud_free:
+    enabled: false
+    timeout_sec: 45.0
+    providers:
+      - name: gemini_free
+        type: openai_compatible
+        base_url: https://generativelanguage.googleapis.com/v1beta/openai
+        api_key_env: GEMINI_API_KEY
+        roles:
+          plan: gemini-2.5-flash
+          vision: gemini-2.5-flash
+          code: gemini-2.5-flash
+      - name: openrouter_free
+        type: openai_compatible
+        base_url: https://openrouter.ai/api/v1
+        api_key_env: OPENROUTER_API_KEY
+        roles:
+          plan: openrouter/free
+          code: openrouter/free
+      - name: groq_free
+        type: openai_compatible
+        base_url: https://api.groq.com/openai/v1
+        api_key_env: GROQ_API_KEY
+        roles:
+          fast: llama-3.3-70b-versatile
+
+  # Kademe 2: Ücretli Güçlü API'ler (Altyapı hazır; yalnız kullanıcı isterse)
+  cloud_paid:
+    enabled: false
+    timeout_sec: 60.0
+    providers:
+      - name: anthropic_paid
+        type: anthropic
+        api_key_env: ANTHROPIC_API_KEY
+        roles:
+          plan: claude-sonnet-4-6
+          code: claude-sonnet-4-6
+          vision: claude-sonnet-4-6
+      - name: gemini_paid
+        type: openai_compatible
+        base_url: https://generativelanguage.googleapis.com/v1beta/openai
+        api_key_env: GEMINI_API_KEY
+        roles:
+          plan: gemini-2.5-pro
+          vision: gemini-2.5-pro
+      - name: openai_paid
+        type: openai_compatible
+        base_url: https://api.openai.com/v1
+        api_key_env: OPENAI_API_KEY
+        roles:
+          plan: gpt-5
+          code: gpt-5
+          vision: gpt-5

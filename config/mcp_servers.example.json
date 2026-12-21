@@ -1,0 +1,34 @@
+{
+  "_comment": "BilgeDive hazir MCP sunucu baglantilari. Kullanmak icin config/mcp_servers.json olarak kopyalayin.",
+  "mcpServers": {
+    "deskdive": {
+      "enabled": false,
+      "description": "lymvista/DeskDive hafif Rust masaustu MCP yurutucusu (6 gercek arac: desktop_observe, desktop_act, overlay_annotate, session_status, session_resume, session_stop)",
+      "transport": "stdio",
+      "command": "deskdive",
+      "args": ["mcp"]
+    },
+    "playwright": {
+      "enabled": false,
+      "description": "Tarayici ve web uygulamasi DOM kontrolu (@playwright/mcp)",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"]
+    },
+    "github": {
+      "enabled": false,
+      "description": "GitHub Repo, Issue, PR ve Actions yonetimi (yerel gh CLI ile birlikte kullanilir)",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env_from_local": ["GITHUB_TOKEN"]
+    },
+    "filesystem": {
+      "enabled": false,
+      "description": "Yetkili proje klasorlerinde dosya okuma/yazma",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "E:\\Projeler\\BilgeDive"]
+    }
+  }
+}

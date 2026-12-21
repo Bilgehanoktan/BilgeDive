@@ -1,0 +1,242 @@
+"""BilgeDive çekirdek orkestratör: anlık kill_event iptali, adım hafızası ve politika kapısı."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Awaitable, Protocol, TypeVar
+
+from bilgedive.core.models import (
+    AgentState,
+    Observation,
+    PolicyDecision,
+    PolicyVerdict,
+    ProposedAction,
+    StepRecord,
+    TaskContext,
+)
+from bilgedive.core.state_machine import transition
+
+T = TypeVar("T")
+
+
+class KillSwitchTriggered(Exception):
+    """Çalışan adım sırasında acil durdurma (kill_event) tetiklendi."""
+
+
+class ExecutorPort(Protocol):
+    async def observe(self) -> Observation: ...
+    async def execute(self, action: ProposedAction) -> dict: ...
+
+
+class RouterPort(Protocol):
+    async def plan_next(self, ctx: TaskContext, obs: Observation) -> ProposedAction: ...
+
+
+class PolicyPort(Protocol):
+    def evaluate(self, action: ProposedAction, obs: Observation) -> PolicyDecision: ...
+    async def request_approval(
+        self, action: ProposedAction, decision: PolicyDecision
+    ) -> bool: ...
+
+
+class AuditPort(Protocol):
+    def log_step(self, payload: dict) -> None: ...
+
+
+class HybridOrchestrator:
+    def __init__(
+        self,
+        executor: ExecutorPort,
+        router: RouterPort,
+        policy: PolicyPort,
+        audit: AuditPort,
+        kill_event: asyncio.Event,
+        escalate_after_failures: int = 2,
+    ) -> None:
+        self.executor = executor
+        self.router = router
+        self.policy = policy
+        self.audit = audit
+        self.kill_event = kill_event
+        self.escalate_after_failures = escalate_after_failures
+
+    def _set_state(self, ctx: TaskContext, target: AgentState) -> None:
+        ctx.state = transition(ctx.state, target)
+
+    async def _await_cancellable(self, coro: Awaitable[T]) -> T:
+        """Bekleyen adımı kill_event set edildiği anda iptal eder."""
+        if self.kill_event.is_set():
+            raise KillSwitchTriggered()
+
+        work_task = asyncio.ensure_future(coro)
+        kill_task = asyncio.create_task(self.kill_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {work_task, kill_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if kill_task in done:
+                work_task.cancel()
+                try:
+                    await work_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                raise KillSwitchTriggered()
+            return work_task.result()
+        finally:
+            if not kill_task.done():
+                kill_task.cancel()
+                try:
+                    await kill_task
+                except asyncio.CancelledError:
+                    pass
+
+    async def run_task(self, ctx: TaskContext) -> TaskContext:
+        self._set_state(ctx, AgentState.OBSERVING)
+
+        try:
+            while ctx.state not in (AgentState.DONE, AgentState.ABORTED):
+                if self.kill_event.is_set():
+                    raise KillSwitchTriggered()
+
+                if ctx.step_index >= ctx.max_steps:
+                    self._set_state(ctx, AgentState.ABORTED)
+                    self.audit.log_step(
+                        {"task_id": ctx.task_id, "step": ctx.step_index, "event": "MAX_STEPS_EXCEEDED"}
+                    )
+                    break
+
+                ctx.step_index += 1
+                t0 = time.perf_counter()
+
+                # 1. OBSERVING
+                obs = await self._await_cancellable(self.executor.observe())
+                if obs.privacy_blocked:
+                    self._set_state(ctx, AgentState.ABORTED)
+                    self.audit.log_step(
+                        {
+                            "task_id": ctx.task_id,
+                            "step": ctx.step_index,
+                            "event": "PRIVACY_BLOCKED",
+                            "process": obs.process_name,
+                        }
+                    )
+                    break
+
+                # 2. PLANNING
+                self._set_state(ctx, AgentState.PLANNING)
+                action = await self._await_cancellable(self.router.plan_next(ctx, obs))
+                if action.is_final:
+                    self._set_state(ctx, AgentState.DONE)
+                    self.audit.log_step(
+                        {
+                            "task_id": ctx.task_id,
+                            "step": ctx.step_index,
+                            "route": action.model_route,
+                            "tier_name": action.tier_name,
+                            "event": "TASK_DONE",
+                            "rationale": action.rationale,
+                        }
+                    )
+                    break
+
+                # 3. POLICY_CHECK (atlanamaz)
+                self._set_state(ctx, AgentState.POLICY_CHECK)
+                decision = self.policy.evaluate(action, obs)
+
+                if decision.verdict == PolicyVerdict.DENY:
+                    self._set_state(ctx, AgentState.ABORTED)
+                    self.audit.log_step(
+                        {
+                            "task_id": ctx.task_id,
+                            "step": ctx.step_index,
+                            "tool": action.tool,
+                            "event": "POLICY_DENIED",
+                            "reason": decision.reason,
+                        }
+                    )
+                    break
+
+                approval_status = "AUTO_ALLOWED"
+                if decision.verdict == PolicyVerdict.REQUIRE_APPROVAL:
+                    self._set_state(ctx, AgentState.AWAITING_APPROVAL)
+                    approved = await self._await_cancellable(
+                        self.policy.request_approval(action, decision)
+                    )
+                    if not approved:
+                        self._set_state(ctx, AgentState.ABORTED)
+                        self.audit.log_step(
+                            {
+                                "task_id": ctx.task_id,
+                                "step": ctx.step_index,
+                                "tool": action.tool,
+                                "event": "APPROVAL_REJECTED_OR_TIMEOUT",
+                            }
+                        )
+                        break
+                    approval_status = "APPROVED_BY_USER"
+
+                # 4. EXECUTING
+                self._set_state(ctx, AgentState.EXECUTING)
+                exec_result = await self._await_cancellable(self.executor.execute(action))
+
+                # 5. VERIFYING
+                self._set_state(ctx, AgentState.VERIFYING)
+                post_obs = await self._await_cancellable(self.executor.observe())
+                ui_changed = post_obs.uia_tree != obs.uia_tree
+                ok = bool(exec_result.get("ok", False))
+                error_msg = exec_result.get("error")
+
+                # Akıllı başarısızlık izleme: gerçek yürütme hatası veya aynı aksiyonun UI değiştirmeden tekrarı
+                repeated_no_effect = (
+                    not ui_changed
+                    and bool(ctx.history)
+                    and ctx.history[-1].tool == action.tool
+                    and ctx.history[-1].args == action.args
+                )
+                if (not ok or repeated_no_effect) and not ctx.escalate_tier:
+                    ctx.consecutive_local_failures += 1
+                    if ctx.consecutive_local_failures >= self.escalate_after_failures:
+                        ctx.escalate_tier = True
+                elif ok and not repeated_no_effect:
+                    ctx.consecutive_local_failures = 0
+
+                ctx.history.append(
+                    StepRecord(
+                        step=ctx.step_index,
+                        tool=action.tool,
+                        args=action.args,
+                        model_route=action.model_route,
+                        ok=ok,
+                        ui_changed=ui_changed,
+                        error=str(error_msg) if error_msg else None,
+                    )
+                )
+
+                duration_ms = int((time.perf_counter() - t0) * 1000)
+                self.audit.log_step(
+                    {
+                        "task_id": ctx.task_id,
+                        "step": ctx.step_index,
+                        "route": action.model_route,
+                        "tier_name": action.tier_name,
+                        "tool": action.tool,
+                        "tier": int(decision.tier),
+                        "approval": approval_status,
+                        "ok": ok,
+                        "ui_changed": ui_changed,
+                        "duration_ms": duration_ms,
+                        "error": error_msg,
+                    }
+                )
+
+                self._set_state(ctx, AgentState.OBSERVING)
+        except KillSwitchTriggered:
+            if ctx.state not in (AgentState.DONE, AgentState.ABORTED):
+                self._set_state(ctx, AgentState.ABORTED)
+            self.audit.log_step(
+                {"task_id": ctx.task_id, "step": ctx.step_index, "event": "KILL_SWITCH"}
+            )
+
+        return ctx

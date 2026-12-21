@@ -1,0 +1,33 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.pytest_tmp/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Desktop UI
+node_modules/
+desktop/dist/
+desktop/out/
+desktop/release/
+
+# Secrets & local user config (NEVER commit real keys)
+.env
+.env.local
+config/models.yaml
+config/mcp_servers.json
+config/policies.yaml
+
+# Runtime artifacts, captures & logs
+logs/
+tmp/
+.cache/
+captures/
+*.png
+*.jpg
+*.wav
+*.mp3
+*.log
