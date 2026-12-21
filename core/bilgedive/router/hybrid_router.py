@@ -82,8 +82,8 @@ class HybridRouterConfig:
     ollama_text_model: str = "qwen2.5-coder:7b"
     ollama_fast_model: str | None = "qwen2.5-coder:3b"
     ollama_vision_model: str | None = "qwen2.5vl:3b"
-    ollama_num_ctx: int = 4096
-    ollama_timeout_sec: float = 30.0
+    ollama_num_ctx: int = 2048
+    ollama_timeout_sec: float = 120.0
 
     cloud_free_enabled: bool = False
     cloud_free_timeout_sec: float = 45.0
@@ -144,8 +144,8 @@ class HybridRouterConfig:
             ollama_text_model=str(lf_roles.get("plan") or lf_roles.get("code") or "qwen2.5-coder:7b"),
             ollama_fast_model=str(lf_roles["fast"]) if lf_roles.get("fast") else None,
             ollama_vision_model=str(lf_roles["vision"]) if lf_roles.get("vision") else None,
-            ollama_num_ctx=int(lf.get("num_ctx", 4096)),
-            ollama_timeout_sec=float(lf.get("timeout_sec", 30.0)),
+            ollama_num_ctx=int(lf.get("num_ctx", 2048)),
+            ollama_timeout_sec=float(lf.get("timeout_sec", 120.0)),
             cloud_free_enabled=bool(cf.get("enabled", False)),
             cloud_free_timeout_sec=float(cf.get("timeout_sec", 45.0)),
             cloud_free_providers=_parse_providers(cf, "cloud_free"),
@@ -383,18 +383,25 @@ class HybridModelRouter:
         if screenshot_b64:
             user_msg["images"] = [screenshot_b64]
 
+        effective_ctx = max(self.config.ollama_num_ctx, 4096) if screenshot_b64 else self.config.ollama_num_ctx
         body = {
             "model": model,
             "stream": False,
             "format": "json",
-            "options": {"temperature": 0.0, "num_ctx": self.config.ollama_num_ctx},
+            "options": {"temperature": 0.0, "num_ctx": effective_ctx},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 user_msg,
             ],
         }
         resp = await self._client.post(url, json=body, timeout=self.config.ollama_timeout_sec)
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            detail = resp.text.strip()[:220]
+            raise httpx.HTTPStatusError(
+                f"HTTP {resp.status_code}: {detail}",
+                request=resp.request,
+                response=resp,
+            )
         content = resp.json()["message"]["content"]
         return self._extract_json_dict(content)
 

@@ -12,17 +12,18 @@ routing:
   allow_paid_escalation: false # Yalnız hybrid_free_first / pro_max ile etkinleşir
 
 tiers:
-  # Kademe 0: %100 Ücretsiz Yerel (RTX 4070 8 GB VRAM - Ollama)
+  # Kademe 0: %100 Ücretsiz Yerel (RTX 4070 8 GB VRAM - E:\OllamaModels)
   local_free:
     enabled: true
     provider: ollama
     base_url_env: OLLAMA_BASE_URL
     default_base_url: http://127.0.0.1:11434
-    timeout_sec: 30.0
+    timeout_sec: 120.0
+    num_ctx: 2048
     roles:
       fast: qwen2.5-coder:3b
-      code: qwen2.5-coder:7b
-      plan: qwen2.5-coder:7b
+      code: qwen2.5-coder:3b
+      plan: qwen2.5-coder:3b
       vision: qwen2.5vl:3b # E:\OllamaModels üzerinde RTX 4070 + 16 GB RAM için akıcı yerel görsel model
 
   # Kademe 1: Ücretsiz Bulut API Havuzu (Anahtar girilince otomatik açılır)

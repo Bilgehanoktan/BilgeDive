@@ -99,7 +99,7 @@ class DeskDiveMCPExecutor:
         lease_lock: DesktopLeaseLock | None = None,
         policy_engine: PolicyEngine | None = None,
         request_timeout_sec: float = 15.0,
-        max_size: tuple[int, int] | None = (1280, 720),
+        max_size: tuple[int, int] | None = (800, 450),
         precheck_foreground: bool = True,
     ) -> None:
         if command is None:

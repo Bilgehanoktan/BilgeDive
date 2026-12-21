@@ -36,7 +36,7 @@
 ## Faz 2 — GitHub Uzak Repo + Canlı Yürütücüler ve Yerel Görsel Model (4 / 5 — %80)
 - [x] **2.1** GitHub'da `Bilgehanoktan/BilgeDive` public uzak deposu açıldı ve `main` dalı push edildi (`https://github.com/Bilgehanoktan/BilgeDive`)
 - [x] **2.2** `lymvista/DeskDive v0.4.2` SHA256 doğrulamasıyla `tools/deskdive/deskdive.exe` altına kuruldu; canlı `deskdive mcp` doğrulandı
-- [ ] **2.3** Ollama yerel görsel model: `OLLAMA_MODELS=E:\OllamaModels` taşındı ve `qwen2.5vl:3b` (3.2 GB) **kuruldu (`success`)**; canlı Vision çıkarım testi sistemde 1.29 GB boş RAM / 2.08 GB boş sanal bellek kaldığı için `out of memory` ile ertelendi
+- [ ] **2.3** Ollama yerel görsel model: `OLLAMA_MODELS=E:\OllamaModels` taşındı, eski `C:` kopyası temizlendi (`C:` +8.3 GB → 12.83 GB boş) ve `qwen2.5vl:3b` (3.2 GB) **kuruldu (`200 OK` metin)**; ancak mevcut Windows Ollama `llama-server` multimodal projektörü görsel girdide upstream `GGML_ASSERT` (`0xc0000409`) veriyor — router bunu yakalayıp çökmeden `ollama/qwen2.5-coder:3b` (`DONE`) veya Kademe 1 `gemini-2.5-flash` ücretsiz Vision'a yönlendirir
 - [x] **2.4** Çoklu MCP İstemci Yöneticisi (`core/bilgedive/mcp_client/manager.py`: 16 MB tampon, `DeskDive` + `Playwright` + `GitHub` + `Filesystem`)
 - [x] **2.5** Canlı uçtan uca görev doğrulaması (`DeskDive 1280×720` + `Ollama qwen2.5-coder:3b` + `CompositeExecutor` + `dev.git_status` → `DONE`)
 

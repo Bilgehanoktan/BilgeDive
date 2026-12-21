@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import shlex
+import socket
 import sys
 import threading
 import uuid
@@ -56,6 +57,17 @@ class GUIAwareRouter:
 def _resolve_config_file(workspace: Path, primary: str, fallback: str) -> Path:
     p = workspace / "config" / primary
     return p if p.is_file() else (workspace / "config" / fallback)
+
+
+def _pick_available_port(preferred: int, max_tries: int = 20) -> int:
+    for port in range(preferred, preferred + max_tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    return preferred
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -111,12 +123,13 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
         deskdive=deskdive_exec,
     )
 
+    audit_port = _pick_available_port(args.audit_port)
     pill = FloatingCommandPill()
     pill.set_routing_mode(router_cfg.active_mode)
     tray = AgentSystemTray(
         pill=pill,
         log_dir=log_dir,
-        audit_url=f"http://127.0.0.1:{args.audit_port}",
+        audit_url=f"http://127.0.0.1:{audit_port}",
     )
 
     router = GUIAwareRouter(inner=base_router, on_route_selected=pill.set_model_route)
@@ -217,7 +230,7 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
 
         threading.Thread(
             target=run_audit_server,
-            kwargs={"log_dir": log_dir, "port": args.audit_port},
+            kwargs={"log_dir": log_dir, "port": audit_port},
             name="bilgedive-audit-web",
             daemon=True,
         ).start()
