@@ -18,3 +18,4 @@
 - Python bileşenleri proje içi izole `.venv` ortamında yönetilir (global `pip install` yapılmaz).
 - Her yeni modül için en az bir otomatik doğrulama testi (`tests/`) eklenir.
 - Önemli mimari değişiklikler `docs/ARCHITECTURE.md` ve `docs/ROADMAP.md` ile senkronize tutulur.
+- **Zorunlu Plan ve İlerleme Raporlaması (Kullanıcı Tercihi):** Her anlamlı adımda ve yanıt sonunda `docs/ROADMAP.md` ile uyumlu **Detaylı Genel Plan ve Faz İlerleme Durumu** (tamamlanan, aktif, bekleyen maddeler ve genel ilerleme yüzdesi) mutlaka görünür şekilde raporlanır.
