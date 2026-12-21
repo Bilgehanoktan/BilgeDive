@@ -1,20 +1,24 @@
-"""Gerçek lymvista/DeskDive MCP sözleşmesine uyumlu masaüstü yürütücüsü.
+"""Gerçek lymvista/DeskDive v0.4.2 MCP sözleşmesine tam uyumlu masaüstü yürütücüsü.
 
-Gerçek DeskDive CLI başlatması: `deskdive mcp` (stdio JSON-RPC 2.0)
-Gerçek DeskDive MCP araçları:
-  - desktop_observe
-  - desktop_act
-  - overlay_annotate
-  - session_status
-  - session_resume
-  - session_stop
+Gerçek CLI komutu: `deskdive mcp` (stdio JSON-RPC 2.0)
+Gerçek 6 MCP aracı:
+  - desktop_observe(max_size?, monitor_id?, roi?, since_observation_id?)
+  - desktop_act(action?, envelope?, post_action?, return_observation?, update?)
+  - overlay_annotate(shapes, base_revision?, envelope?)
+  - session_status()
+  - session_resume()
+  - session_stop()
 """
 
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
+import shutil
+import sys
 import uuid
+from pathlib import Path
 from typing import Any
 
 from bilgedive.control.lease_lock import DesktopLeaseLock
@@ -33,12 +37,61 @@ DESKDIVE_ALLOWED_TOOLS: frozenset[str] = frozenset(
 )
 
 
+def resolve_deskdive_binary(workspace: Path | None = None) -> str | None:
+    """Önce proje içi tools/deskdive/deskdive.exe, yoksa PATH içindeki deskdive binary'sini bulur."""
+    base = workspace or Path.cwd()
+    local_bin = base / "tools" / "deskdive" / ("deskdive.exe" if sys.platform == "win32" else "deskdive")
+    if local_bin.is_file():
+        return str(local_bin)
+    return shutil.which("deskdive")
+
+
+def get_foreground_window_info() -> tuple[str, str]:
+    """Windows'ta ekran görüntüsü çekmeden ÖNCE aktif pencere başlığı ve süreç (.exe) adını okur."""
+    if sys.platform != "win32":
+        return "", ""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return "", ""
+
+        length = user32.GetWindowTextLengthW(hwnd)
+        title_buf = ctypes.create_unicode_buffer(max(length + 1, 256))
+        user32.GetWindowTextW(hwnd, title_buf, len(title_buf))
+        title = title_buf.value
+
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        proc_name = ""
+        if pid.value:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            if hproc:
+                try:
+                    exe_buf = ctypes.create_unicode_buffer(512)
+                    size = ctypes.c_ulong(len(exe_buf))
+                    if kernel32.QueryFullProcessImageNameW(hproc, 0, exe_buf, ctypes.byref(size)):
+                        proc_name = Path(exe_buf.value).name
+                    else:
+                        if psapi.GetModuleBaseNameW(hproc, None, exe_buf, len(exe_buf)):
+                            proc_name = exe_buf.value
+                finally:
+                    kernel32.CloseHandle(hproc)
+        return title, proc_name
+    except Exception:
+        return "", ""
+
+
 class MCPProtocolError(RuntimeError):
     """MCP JSON-RPC 2.0 iletişim veya araç hatası."""
 
 
 class DeskDiveMCPExecutor:
-    """DeskDive MCP sunucusunu yöneten ve gizlilik + kilit kurallarını uygulayan yürütücü."""
+    """DeskDive v0.4.2 MCP sunucusu için gizlilik-öncelikli ve TTL kilitli yürütücü."""
 
     def __init__(
         self,
@@ -46,17 +99,24 @@ class DeskDiveMCPExecutor:
         lease_lock: DesktopLeaseLock | None = None,
         policy_engine: PolicyEngine | None = None,
         request_timeout_sec: float = 15.0,
-        include_screenshot: bool = False,
+        max_size: tuple[int, int] | None = (1280, 720),
+        precheck_foreground: bool = True,
     ) -> None:
-        self.command = command or ["deskdive", "mcp"]
+        if command is None:
+            binary = resolve_deskdive_binary() or "deskdive"
+            command = [binary, "mcp"]
+        self.command = command
         self.lease_lock = lease_lock or DesktopLeaseLock(default_ttl_sec=10.0)
         self.policy_engine = policy_engine
         self.request_timeout_sec = request_timeout_sec
-        self.include_screenshot = include_screenshot
+        self.max_size = max_size
+        self.precheck_foreground = precheck_foreground
 
         self._proc: asyncio.subprocess.Process | None = None
         self._rpc_id = 0
         self._io_lock = asyncio.Lock()
+        self.last_envelope: dict[str, Any] | None = None
+        self.last_observation_id: int | None = None
 
     async def start(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
@@ -92,22 +152,47 @@ class DeskDiveMCPExecutor:
         self._proc = None
 
     async def observe(self) -> Observation:
-        # Önce hafif gözlem al; gizlilik engeli varsa UIA ve ekran görüntüsünü modele hiç iletme
-        if self.policy_engine is not None and self.policy_engine.global_privacy_mode:
-            return Observation(active_window="", process_name="", privacy_blocked=True)
+        # 1. Ekran görüntüsü çekmeden ÖNCE yerel gizlilik kontrolü (Win32)
+        if self.policy_engine is not None:
+            if self.policy_engine.global_privacy_mode:
+                return Observation(active_window="", process_name="", privacy_blocked=True)
+            if self.precheck_foreground:
+                fg_title, fg_proc = get_foreground_window_info()
+                if fg_title or fg_proc:
+                    pre_obs = Observation(active_window=fg_title, process_name=fg_proc)
+                    blocked, _ = self.policy_engine.is_privacy_blocked(pre_obs)
+                    if blocked:
+                        pre_obs.privacy_blocked = True
+                        return pre_obs
 
-        raw = await self.call_tool(
-            "deskdive.desktop_observe",
-            {"include_screenshot": self.include_screenshot},
-        )
+        args: dict[str, Any] = {}
+        if self.max_size is not None:
+            args["max_size"] = [int(self.max_size[0]), int(self.max_size[1])]
 
-        active_window = str(raw.get("active_window") or raw.get("title") or "")
-        process_name = str(raw.get("process_name") or raw.get("app") or "")
-        obs = Observation(
-            active_window=active_window,
-            process_name=process_name,
-        )
+        raw = await self.call_tool("deskdive.desktop_observe", args)
 
+        active_info = raw.get("active_window")
+        if isinstance(active_info, dict):
+            active_window = str(active_info.get("title") or "")
+            process_name = str(active_info.get("process_name") or active_info.get("app") or "")
+        else:
+            active_window = str(active_info or raw.get("title") or "")
+            process_name = str(raw.get("process_name") or raw.get("app") or "")
+
+        if self.precheck_foreground and not process_name.lower().endswith(".exe"):
+            _, fg_proc = get_foreground_window_info()
+            if fg_proc:
+                process_name = fg_proc
+
+        if isinstance(raw.get("envelope"), dict):
+            self.last_envelope = raw["envelope"]
+            obs_id = raw["envelope"].get("observation_id")
+            if isinstance(obs_id, int):
+                self.last_observation_id = obs_id
+
+        obs = Observation(active_window=active_window, process_name=process_name)
+
+        # 2. DeskDive dönüşü sonrası ikinci gizlilik kontrolü ve maskeleme
         if self.policy_engine is not None:
             blocked, _ = self.policy_engine.is_privacy_blocked(obs)
             if blocked:
@@ -124,15 +209,22 @@ class DeskDiveMCPExecutor:
 
     async def execute(self, action: ProposedAction) -> dict[str, Any]:
         holder_id = f"exec-{uuid.uuid4().hex[:8]}"
+        args = dict(action.args)
+        mcp_name = action.tool.removeprefix("deskdive.")
+        if mcp_name in {"desktop_act", "overlay_annotate"} and "envelope" not in args and self.last_envelope:
+            args["envelope"] = self.last_envelope
+
         async with self.lease_lock.hold(holder_id=holder_id, wait_timeout_sec=2.0):
             try:
-                result = await self.call_tool(action.tool, action.args)
+                result = await self.call_tool(action.tool, args)
                 return {"ok": True, "result": result, "error": None}
             except Exception as exc:
                 return {"ok": False, "result": None, "error": str(exc)}
 
+    async def session_status(self) -> dict[str, Any]:
+        return await self.call_tool("deskdive.session_status", {})
+
     async def emergency_stop_session(self) -> None:
-        """DeskDive oturumunu durdurmaya çalışır ve masaüstü kilidini serbest bırakır."""
         await self.lease_lock.force_release()
         if self._proc is not None and self._proc.returncode is None:
             try:
@@ -156,16 +248,29 @@ class DeskDiveMCPExecutor:
         if response.get("isError"):
             raise MCPProtocolError(f"DeskDive araç hatası ({mcp_tool_name}): {response}")
 
+        merged: dict[str, Any] = {}
         content = response.get("content", [])
-        if isinstance(content, list) and content:
-            first = content[0]
-            if isinstance(first, dict) and first.get("type") == "text":
-                text = first.get("text", "")
-                try:
-                    parsed = json.loads(text)
-                    return parsed if isinstance(parsed, dict) else {"value": parsed}
-                except json.JSONDecodeError:
-                    return {"text": text}
+        if isinstance(content, list):
+            for item in content:
+                if not isinstance(item, dict):
+                    continue
+                item_type = item.get("type")
+                if item_type == "text":
+                    text = item.get("text", "")
+                    try:
+                        parsed = json.loads(text)
+                        if isinstance(parsed, dict):
+                            merged.update(parsed)
+                        else:
+                            merged["value"] = parsed
+                    except json.JSONDecodeError:
+                        merged["text"] = text
+                elif item_type == "image" and item.get("data"):
+                    merged["screenshot_b64"] = item["data"]
+                    merged["mime_type"] = item.get("mimeType", "image/jpeg")
+
+        if merged:
+            return merged
         return response if isinstance(response, dict) else {"raw": response}
 
     async def _send_notification(self, method: str, params: dict[str, Any]) -> None:

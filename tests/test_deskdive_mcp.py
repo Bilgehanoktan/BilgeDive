@@ -1,4 +1,4 @@
-"""Gerçek DeskDive MCP sözleşmesi (deskdive mcp / 6 gerçek araç) testleri."""
+"""Gerçek DeskDive v0.4.2 MCP sözleşmesi (text+image, envelope, gizlilik) testleri."""
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,7 +14,12 @@ class FakeStdioProcess:
     def __init__(self, responses: list[dict]) -> None:
         self.returncode = None
         self.stdin = MagicMock()
-        self.stdin.write = MagicMock()
+        self.written: list[dict] = []
+
+        def _capture_write(data: bytes) -> None:
+            self.written.append(json.loads(data.decode("utf-8")))
+
+        self.stdin.write = MagicMock(side_effect=_capture_write)
         self.stdin.drain = AsyncMock()
         self.stdout = MagicMock()
         self._lines = [
@@ -40,13 +45,12 @@ async def test_observe_masks_blocked_process_uia_and_screenshot() -> None:
                             "type": "text",
                             "text": json.dumps(
                                 {
-                                    "active_window": "Kasa",
-                                    "process_name": "keepass.exe",
-                                    "uia_tree": {"secret": "gizli"},
-                                    "screenshot_b64": "AAAA",
+                                    "active_window": {"title": "Kasa", "app": "keepass.exe"},
+                                    "envelope": {"observation_id": 1},
                                 }
                             ),
-                        }
+                        },
+                        {"type": "image", "mimeType": "image/jpeg", "data": "SECRET_JPEG_B64"},
                     ]
                 },
             },
@@ -57,6 +61,7 @@ async def test_observe_masks_blocked_process_uia_and_screenshot() -> None:
         command=["deskdive", "mcp"],
         lease_lock=DesktopLeaseLock(),
         policy_engine=policy,
+        precheck_foreground=False,
     )
 
     with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=fake_proc)):
@@ -70,31 +75,61 @@ async def test_observe_masks_blocked_process_uia_and_screenshot() -> None:
 
 
 @pytest.mark.asyncio
-async def test_execute_real_deskdive_tool_and_reject_invalid_tool_name() -> None:
+async def test_observe_parses_v042_image_and_attaches_envelope_to_desktop_act() -> None:
     fake_proc = FakeStdioProcess(
         responses=[
             {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05"}},
             {
                 "jsonrpc": "2.0",
                 "id": 2,
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(
+                                {
+                                    "active_window": {"title": "Notlar", "app": "notepad.exe"},
+                                    "envelope": {"observation_id": 7, "seq": 1},
+                                }
+                            ),
+                        },
+                        {"type": "image", "mimeType": "image/jpeg", "data": "VALID_JPEG_B64"},
+                    ]
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
                 "result": {"content": [{"type": "text", "text": json.dumps({"ok": True})}]},
             },
         ]
     )
-    executor = DeskDiveMCPExecutor(command=["deskdive", "mcp"], lease_lock=DesktopLeaseLock())
+    executor = DeskDiveMCPExecutor(
+        command=["deskdive", "mcp"],
+        lease_lock=DesktopLeaseLock(),
+        precheck_foreground=False,
+    )
 
     with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=fake_proc)):
         await executor.start()
+        obs = await executor.observe()
+        assert obs.screenshot_b64 == "VALID_JPEG_B64"
+        assert executor.last_observation_id == 7
+
         ok_res = await executor.execute(
             ProposedAction(
                 tool="deskdive.desktop_act",
-                args={"action": "click", "target": "Kaydet"},
+                args={"action": {"click": {"at": {"x": 0.5, "y": 0.5}}}},
                 model_route="ollama/test",
             )
         )
         assert ok_res["ok"] is True
 
-        # Eski/yanlış araç adları doğrudan sözleşme hatasıyla reddedilmeli
+        # Son gönderilen tools/call isteğinde envelope otomatik eklenmiş olmalı
+        act_call = fake_proc.written[-1]
+        assert act_call["params"]["name"] == "desktop_act"
+        assert act_call["params"]["arguments"]["envelope"] == {"observation_id": 7, "seq": 1}
+
         with pytest.raises(MCPProtocolError):
             await executor.call_tool("deskdive.get_active_window", {})
 

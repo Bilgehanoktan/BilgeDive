@@ -69,7 +69,7 @@ async def test_router_uses_ollama_text_and_passes_step_history() -> None:
 async def test_router_uses_local_vision_before_cloud_when_uia_empty() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
-        assert body["model"] == "qwen2.5-vl:7b"
+        assert body["model"] == "qwen2.5vl:7b"
         assert body["messages"][1]["images"] == ["BASE64IMG"]
         return httpx.Response(
             200,
@@ -88,7 +88,7 @@ async def test_router_uses_local_vision_before_cloud_when_uia_empty() -> None:
     obs = Observation(active_window="Canvas", process_name="app.exe", uia_tree=None, screenshot_b64="BASE64IMG")
     action = await router.plan_next(ctx, obs)
 
-    assert action.model_route == "ollama/qwen2.5-vl:7b"
+    assert action.model_route == "ollama/qwen2.5vl:7b"
     assert action.tier_name == "local_free"
     await client.aclose()
 

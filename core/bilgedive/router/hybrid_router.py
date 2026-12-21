@@ -76,7 +76,7 @@ class HybridRouterConfig:
     ollama_enabled: bool = True
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_text_model: str = "qwen2.5-coder:7b"
-    ollama_vision_model: str | None = "qwen2.5-vl:7b"
+    ollama_vision_model: str | None = "qwen2.5vl:7b"
     ollama_timeout_sec: float = 30.0
 
     cloud_free_enabled: bool = False

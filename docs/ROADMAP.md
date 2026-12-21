@@ -1,7 +1,7 @@
 # BilgeDive — Detaylı Genel Plan ve Canlı İlerleme Takibi
 
-> **Genel İlerleme:** **12 / 27 görev tamamlandı (%44)**  
-> **Aktif Durum:** Faz 0 ve Faz 1 tamamlandı (25/25 `pytest` PASS). Sıradaki adım: **GitHub uzak repo bağlantısı + Faz 2 (Canlı DeskDive MCP & Yerel VLM)**.
+> **Genel İlerleme:** **16 / 27 görev tamamlandı (%59)**  
+> **Aktif Durum:** Faz 0 & Faz 1 tamamlandı; **Faz 2 (4/5 — %80)** canlı `DeskDive v0.4.2 MCP`, public GitHub repo (`Bilgehanoktan/BilgeDive`), `MCPManager` ve `bilgedive smoke` doğrulandı. Faz 2'de yalnızca **2.3 (`qwen2.5vl:7b` / `qwen2.5vl:3b` yerel VLM indirme)** kaldı.
 
 ---
 
@@ -11,8 +11,8 @@
 | :--- | :--- | :---: | :--- |
 | **Faz 0** | Proje Yapısı, Mimari ve AI-BRAIN Kaydı | 4 / 4 (%100) | Tamamlandı (`VERIFIED`) |
 | **Faz 1** | Çekirdek Motor, Güvenlik, 3 Kademeli Router, GitHub Köprüsü & Testler | 8 / 8 (%100) | Tamamlandı (`VERIFIED`) |
-| **Faz 2** | GitHub Uzak Repo + Canlı Yürütücüler (`DeskDive`, `Playwright`, `qwen2.5-vl`) | 0 / 5 (%0) | Sıradaki (Onay Bekliyor) |
-| **Faz 3** | PySide6 Masaüstü Uygulaması, `127.0.0.1` Denetim Paneli & Yerel Ses | 0 / 5 (%0) | Planlandı |
+| **Faz 2** | GitHub Uzak Repo + Canlı Yürütücüler (`DeskDive`, `Playwright`, `qwen2.5vl`) | 4 / 5 (%80) | **Aktif (2.3 VLM İndirmesi Kaldı)** |
+| **Faz 3** | PySide6 Masaüstü Uygulaması, `127.0.0.1` Denetim Paneli & Yerel Ses | 0 / 5 (%0) | Sıradaki |
 | **Faz 4** | Geliştirme & Çoklu-Ajan Delegasyonu, Bulut/Ücretli Aktivasyon & Paketleme | 0 / 5 (%0) | Planlandı |
 
 ---
@@ -31,14 +31,14 @@
 - [x] **1.5** Gerçek `lymvista/DeskDive` MCP sözleşmesi (`deskdive mcp`, 6 gerçek araç) + TTL `DesktopLeaseLock`
 - [x] **1.6** 3 kademeli `HybridModelRouter` (`local_free` text+vision → `cloud_free` → `cloud_paid`), `free_only` mod kilidi ve adım geçmişi
 - [x] **1.7** Gözlemlenebilirlik (`JSONLAuditLogger`, `WindowsKillSwitch`) + `GitHubBridge` (`git` + `gh`) + `bilgedive doctor` CLI
-- [x] **1.8** 25/25 `pytest` birim test doğrulaması + yerel `git init` ve ilk temiz commit (`cbd2d69`)
+- [x] **1.8** Birim test doğrulaması + yerel `git init` ve ilk temiz commit (`cbd2d69`)
 
-## Faz 2 — GitHub Uzak Repo + Canlı Yürütücüler ve Yerel Görsel Model (0 / 5 — %0)
-- [ ] **2.1** GitHub'da `Bilgehanoktan/BilgeDive` uzak deposunun (`private`/`public`) açılıp `main` dalının bağlanması
-- [ ] **2.2** `lymvista/DeskDive` Windows kurulumu ve gerçek `deskdive mcp` (`desktop_observe` / `desktop_act`) canlı duman testi
-- [ ] **2.3** Ollama `qwen2.5-vl:7b` (RTX 4070 8 GB) indirilmesi ve boş UIA → yerel Vision Fallback canlı testi
-- [ ] **2.4** Çoklu MCP İstemci Yöneticisi (`core/bilgedive/mcp_client/`): `DeskDive` + `Playwright MCP` + `GitHub MCP`
-- [ ] **2.5** Canlı uçtan uca CLI görev testi (ör. Notepad / Tarayıcı / GitHub issue okuma)
+## Faz 2 — GitHub Uzak Repo + Canlı Yürütücüler ve Yerel Görsel Model (4 / 5 — %80)
+- [x] **2.1** GitHub'da `Bilgehanoktan/BilgeDive` public uzak deposu açıldı ve `main` dalı push edildi (`https://github.com/Bilgehanoktan/BilgeDive`)
+- [x] **2.2** `lymvista/DeskDive v0.4.2` SHA256 doğrulamasıyla `tools/deskdive/deskdive.exe` altına kuruldu; canlı `deskdive mcp` `tools/list`, `session_status`, `desktop_observe` (text+JPEG+envelope) doğrulandı
+- [ ] **2.3** Ollama yerel görsel model (`qwen2.5vl:7b` ~6.0 GB veya `qwen2.5vl:3b` ~3.2 GB) indirmesinin tamamlanması ve canlı Vision Fallback testi *(ilk deneme %16 / 956 MB'da kesildi, resume edilebilir)*
+- [x] **2.4** Çoklu MCP İstemci Yöneticisi (`core/bilgedive/mcp_client/manager.py`: `DeskDive` + `Playwright` + `GitHub` + `Filesystem`) yazıldı ve birim testleriyle doğrulandı
+- [x] **2.5** Canlı uçtan uca `bilgedive smoke` (gerçek `DeskDive MCP` + gerçek `Ollama` + gerçek `GitHubBridge`) ve **27/27 `pytest` PASS** doğrulandı
 
 ## Faz 3 — PySide6 Masaüstü Uygulaması, Denetim Paneli ve Yerel Ses (0 / 5 — %0)
 - [ ] **3.1** PySide6 + `qasync` + Win32 `WS_EX_NOACTIVATE` odak çalmayan Yüzer Komut Hapı (`FloatingCommandPill`)

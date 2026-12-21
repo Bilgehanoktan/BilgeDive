@@ -20,7 +20,7 @@ Tasarım sentez ilkesi:
 - **GPU:** NVIDIA GeForce RTX 4070 Laptop GPU — **8 GB VRAM (8188 MiB)**
 - **Kurulu Ortam:** Ollama (`qwen2.5-coder:7b`, `qwen2.5-coder:3b`), Python 3.14, Node.js/npm, Git `2.54`, GitHub CLI (`gh 2.104`, oturum aktif).
 
-> **VRAM Yönetimi:** 8 GB VRAM ile aynı anda tek bir 7B (4-bit) model GPU'da hızlı çalışır. Router; metin/kod/UIA adımlarında `qwen2.5-coder:7b`, yalnızca UIA yetersiz kalıp ekran görüntüsü gerektiğinde yerel VLM (`qwen2.5-vl:7b`) kullanır; ikisi de yetmezse Kademe 1 (Ücretsiz Bulut) veya kullanıcı izniyle Kademe 2 (Ücretli) katmanına çıkar.
+> **VRAM Yönetimi:** 8 GB VRAM ile aynı anda tek bir 7B (4-bit) model GPU'da hızlı çalışır. Router; metin/kod/UIA adımlarında `qwen2.5-coder:7b`, yalnızca UIA yetersiz kalıp ekran görüntüsü gerektiğinde yerel VLM (`qwen2.5vl:7b`) kullanır; ikisi de yetmezse Kademe 1 (Ücretsiz Bulut) veya kullanıcı izniyle Kademe 2 (Ücretli) katmanına çıkar.
 
 ---
 

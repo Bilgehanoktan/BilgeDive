@@ -23,7 +23,7 @@ tiers:
       fast: qwen2.5-coder:3b
       code: qwen2.5-coder:7b
       plan: qwen2.5-coder:7b
-      vision: qwen2.5-vl:7b # Faz 2'de ollama pull ile eklenecek
+      vision: qwen2.5vl:7b # RTX 4070 8 GB VRAM uyumlu yerel görsel model
 
   # Kademe 1: Ücretsiz Bulut API Havuzu (Anahtar girilince otomatik açılır)
   cloud_free:
