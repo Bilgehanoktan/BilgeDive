@@ -159,6 +159,14 @@ class FloatingCommandPill(QWidget):
 
         self.model_badge = QLabel("Ollama")
         self.model_badge.setObjectName("modelBadge")
+        self.mic_btn = QPushButton("🎤")
+        self.mic_btn.setObjectName("settingsButton")
+        self.mic_btn.setToolTip("Basılı tut: konuş; bırak: gönder (Ctrl+Alt+Space)")
+        self.mic_btn.setAccessibleName("Mikrofon: basılı tutarak konuş")
+        self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.mic_btn.setFixedWidth(36)
+        self.mic_btn.setEnabled(False)
 
         self.settings_btn = QPushButton("Ayarlar")
         self.settings_btn.setObjectName("settingsButton")
@@ -177,6 +185,7 @@ class FloatingCommandPill(QWidget):
         layout.addWidget(self.input_box, stretch=1)
         layout.addWidget(self.mode_selector)
         layout.addWidget(self.model_badge)
+        layout.addWidget(self.mic_btn)
         layout.addWidget(self.settings_btn)
         layout.addWidget(self.stop_btn)
         root_layout.addWidget(self.pill)
@@ -281,6 +290,13 @@ class FloatingCommandPill(QWidget):
     def disable_input_focus(self) -> None:
         self.input_box.clearFocus()
         self._set_win32_no_activate(True)
+
+    def notify_busy(self, goal: str) -> None:
+        if not self.input_box.text():
+            self.input_box.setText(goal)
+            self.show_message("Görev sürüyor; istek gönderilmedi. Bitince Enter ile gönder.", is_error=True)
+        else:
+            self.show_message("Görev sürüyor; yeni istek gönderilmedi. Mevcut taslak korundu.", is_error=True)
 
     def _on_submit(self) -> None:
         text = self.input_box.text().strip()

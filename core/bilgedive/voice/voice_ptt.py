@@ -66,6 +66,7 @@ class VoicePushToTalkController(QObject):
         super().__init__(parent)
         self.config = config or VoiceConfig()
         self._stop_event = threading.Event()
+        self._ui_pressed = threading.Event()
         self._poll_thread: threading.Thread | None = None
         self._stream: Any = None
 
@@ -91,10 +92,13 @@ class VoicePushToTalkController(QObject):
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._ui_pressed.clear()
         self._abort_stream()
         if self._poll_thread is not None:
             self._poll_thread.join(timeout=2.0)
             self._poll_thread = None
+    def set_ui_pressed(self, pressed: bool) -> None:
+        self._ui_pressed.set() if pressed else self._ui_pressed.clear()
 
     def _is_ptt_pressed(self) -> bool:
         user32 = ctypes.windll.user32
@@ -103,7 +107,7 @@ class VoicePushToTalkController(QObject):
     def _hotkey_poll_loop(self) -> None:
         was_pressed = False
         while not self._stop_event.is_set():
-            pressed = self._is_ptt_pressed()
+            pressed = self._is_ptt_pressed() or self._ui_pressed.is_set()
             if pressed and not was_pressed and not self._is_transcribing:
                 self._start_recording()
             elif self._is_recording:

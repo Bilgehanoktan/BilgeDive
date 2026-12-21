@@ -85,3 +85,39 @@ def test_ram_only_energy_vad_trims_silence() -> None:
 
     only_silence = trim_silence_energy(silence, sample_rate=sr, rms_threshold=0.01)
     assert only_silence.size == 0
+
+def test_mic_button_press_and_release(qapp: QApplication) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from bilgedive.voice.voice_ptt import VoicePushToTalkController
+
+    pill = FloatingCommandPill()
+    voice = VoicePushToTalkController()
+    assert not pill.mic_btn.isEnabled()
+    pill.mic_btn.pressed.connect(lambda: voice.set_ui_pressed(True))
+    pill.mic_btn.released.connect(lambda: voice.set_ui_pressed(False))
+    pill.mic_btn.setEnabled(True)
+    QTest.mousePress(pill.mic_btn, Qt.MouseButton.LeftButton)
+    assert voice._ui_pressed.is_set()
+    QTest.mouseRelease(pill.mic_btn, Qt.MouseButton.LeftButton)
+    assert not voice._ui_pressed.is_set()
+    voice.set_ui_pressed(True)
+    voice.stop()
+    assert not voice._ui_pressed.is_set()
+    pill.close()
+
+def test_busy_goal_preserves_requests(qapp: QApplication) -> None:
+    pill = FloatingCommandPill()
+    seen = []
+    pill.goal_submitted.connect(seen.append)
+    pill.goal_submitted.connect(pill.notify_busy)
+    pill.input_box.setText("next")
+    pill._on_submit()
+    assert seen == ["next"]
+    assert pill.input_box.text() == "next"
+    assert "gönderilmedi" in pill.result_label.text()
+    pill.input_box.setText("draft")
+    pill.notify_busy("voice")
+    assert pill.input_box.text() == "draft"
+    assert seen == ["next"]
+    pill.close()

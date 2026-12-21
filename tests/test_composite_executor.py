@@ -52,7 +52,7 @@ async def test_router_degrades_from_missing_local_vlm_404_to_local_text() -> Non
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         called_models.append(body["model"])
-        if body["model"] == "qwen2.5vl:7b":
+        if body["model"] == "qwen2.5vl:3b":
             return httpx.Response(404, json={"error": "model not found"})
         return httpx.Response(
             200,
@@ -71,7 +71,7 @@ async def test_router_degrades_from_missing_local_vlm_404_to_local_text() -> Non
     obs = Observation(active_window="VS Code", process_name="code.exe", uia_tree=None, screenshot_b64="IMG")
 
     action = await router.plan_next(ctx, obs)
-    assert called_models == ["qwen2.5vl:7b", "qwen2.5-coder:7b"]
+    assert called_models == ["qwen2.5vl:3b", "qwen2.5-coder:7b"]
     assert action.is_final is True
     assert action.model_route == "ollama/qwen2.5-coder:7b"
     await client.aclose()

@@ -177,6 +177,7 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
         nonlocal active_task
         if active_task is not None and not active_task.done():
             audit.log_step({"event": "GOAL_IGNORED_BUSY", "goal": goal})
+            pill.notify_busy(goal)
             return
         active_task = asyncio.create_task(execute_goal(goal))
 
@@ -197,12 +198,17 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
         voice.listening_changed.connect(lambda active: pill.set_voice_status("listening" if active else "idle"))
         voice.transcribing_changed.connect(lambda active: pill.set_voice_status("transcribing" if active else "idle"))
         voice.voice_error.connect(lambda msg: audit.log_step({"event": "VOICE_ERROR", "error": msg}))
+        pill.mic_btn.pressed.connect(lambda: voice.set_ui_pressed(True))
+        pill.mic_btn.released.connect(lambda: voice.set_ui_pressed(False))
+        pill.mic_btn.setEnabled(True)
+        voice.voice_error.connect(lambda msg: pill.show_message(f"Ses: {msg}", is_error=True))
         voice.start()
 
     def on_privacy_changed(enabled: bool) -> None:
         policy.global_privacy_mode = enabled
         if voice is not None:
             voice.stop() if enabled else voice.start()
+            pill.mic_btn.setEnabled(not enabled)
 
     tray.privacy_mode_changed.connect(on_privacy_changed)
 
