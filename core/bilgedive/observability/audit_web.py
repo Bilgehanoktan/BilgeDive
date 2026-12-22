@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse
+
+from bilgedive.safety.redaction import redact_sensitive
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="tr">
@@ -79,14 +84,17 @@ HTML_PAGE = """<!DOCTYPE html>
     <tbody id="logBody"></tbody>
   </table>
 <script>
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
 async function loadDates() {
   const res = await fetch('/api/dates'); const data = await res.json();
   const sel = document.getElementById('fDate');
   sel.innerHTML = '<option value="">Tüm Tarihler</option>';
-  for (const d of data.dates) sel.innerHTML += `<option value="${d}">${d}</option>`;
-}
-function escapeHtml(s) {
-  return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  for (const d of data.dates) {
+    const safe = escapeHtml(d);
+    sel.innerHTML += `<option value="${safe}">${safe}</option>`;
+  }
 }
 async function loadLogs() {
   const params = new URLSearchParams();
@@ -130,16 +138,25 @@ loadDates().then(loadLogs);
 def _read_jsonl_files(log_dir: Path, date_filter: str | None = None) -> list[dict[str, Any]]:
     if not log_dir.exists():
         return []
-    pattern = f"audit-{date_filter}.jsonl" if date_filter else "audit-*.jsonl"
+    if date_filter is not None:
+        if not _DATE_RE.match(date_filter):
+            return []
+        paths = [log_dir / f"audit-{date_filter}.jsonl"]
+        paths = [p for p in paths if p.is_file()]
+    else:
+        paths = sorted(log_dir.glob("audit-*.jsonl"), reverse=True)
+
     records: list[dict[str, Any]] = []
-    for path in sorted(log_dir.glob(pattern), reverse=True):
+    for path in paths:
         try:
             for line in path.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    records.append(json.loads(line))
+                    parsed = json.loads(line)
+                    if isinstance(parsed, dict):
+                        records.append(redact_sensitive(parsed))
                 except json.JSONDecodeError:
                     continue
         except OSError:
@@ -164,12 +181,16 @@ def create_audit_app(log_dir: str | Path = "logs") -> FastAPI:
     async def list_dates() -> dict[str, list[str]]:
         if not base_dir.exists():
             return {"dates": []}
-        dates = [p.stem.removeprefix("audit-") for p in sorted(base_dir.glob("audit-*.jsonl"), reverse=True)]
+        dates = [
+            p.stem.removeprefix("audit-")
+            for p in sorted(base_dir.glob("audit-*.jsonl"), reverse=True)
+            if _DATE_RE.match(p.stem.removeprefix("audit-"))
+        ]
         return {"dates": dates}
 
     @app.get("/api/logs")
     async def get_logs(
-        date: str | None = Query(default=None),
+        date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
         tier_name: str | None = Query(default=None),
         risk: int | None = Query(default=None),
         task_id: str | None = Query(default=None),

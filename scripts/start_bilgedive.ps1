@@ -1,4 +1,4 @@
-﻿# BilgeDive — Tek Tık Masaüstü Başlatıcı (Tekil Örnek + Ollama E:\OllamaModels)
+# BilgeDive — Tek Tık Masaüstü Başlatıcı (Tekil Örnek + Sağlık Kontrollü Ollama)
 param(
     [switch]$Voice,
     [int]$AuditPort = 8765
@@ -13,34 +13,39 @@ if (-not (Test-Path $Runner)) {
     exit 1
 }
 
-# Onceki acik kalmis BilgeDive GUI orneklerini kapat (cift hap & 8765 port cakismasini onler)
+# Önceki açık kalmış BilgeDive GUI ve bu çalışma alanına ait DeskDive süreçlerini kapat
 Get-CimInstance Win32_Process | Where-Object {
-    $_.Name -like "python*" -and $_.CommandLine -and $_.CommandLine -like "*bilgedive.main_gui*"
+    ($_.Name -like "python*" -and $_.CommandLine -and $_.CommandLine -like "*bilgedive.main_gui*") -or
+    ($_.Name -like "deskdive*" -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase))
 } | ForEach-Object {
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
 }
-Get-Process -Name "deskdive*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
-if (-not $env:OLLAMA_MODELS -and (Test-Path "E:\OllamaModels")) {
-    $env:OLLAMA_MODELS = "E:\OllamaModels"
-}
-
-# Ollama yerel servisi kapaliysa E:\OllamaModels ile otomatik baslat
-try {
-    Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2 | Out-Null
-} catch {
-    $ollamaApp = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
-    if (Test-Path $ollamaApp) {
-        Start-Process -FilePath $ollamaApp | Out-Null
-        Start-Sleep -Seconds 3
-    } elseif (Get-Command ollama -ErrorAction SilentlyContinue) {
-        Start-Process -FilePath (Get-Command ollama).Source -ArgumentList "serve" -WindowStyle Hidden | Out-Null
-        Start-Sleep -Seconds 3
+# Ollama yerel servisi kapalıysa başlat ve hazır olana kadar en fazla 10 sn yokla
+function Test-OllamaReady {
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 1 | Out-Null
+        return $true
+    } catch {
+        return $false
     }
 }
 
-$ArgsList = @("-m", "bilgedive.main_gui", "--workspace", $Root, "--audit-port", "$AuditPort")
+if (-not (Test-OllamaReady)) {
+    $ollamaApp = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
+    if (Test-Path $ollamaApp) {
+        Start-Process -FilePath $ollamaApp | Out-Null
+    } elseif (Get-Command ollama -ErrorAction SilentlyContinue) {
+        Start-Process -FilePath (Get-Command ollama).Source -ArgumentList "serve" -WindowStyle Hidden | Out-Null
+    }
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 500
+        if (Test-OllamaReady) { break }
+    }
+}
+
+$ArgsList = @("-m", "bilgedive.main_gui", "--workspace", "`"$Root`"", "--audit-port", "$AuditPort")
 if ($Voice) {
     $ArgsList += "--enable-voice"
 }

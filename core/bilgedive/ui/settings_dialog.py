@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -20,6 +21,8 @@ from PySide6.QtWidgets import (
 
 from bilgedive.core.models import RoutingMode
 
+_ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+
 ENV_KEYS: tuple[tuple[str, str], ...] = (
     ("GEMINI_API_KEY", "Gemini API (Kademe 1 Ücretsiz / Pro)"),
     ("OPENROUTER_API_KEY", "OpenRouter API (:free + Ücretli)"),
@@ -27,6 +30,11 @@ ENV_KEYS: tuple[tuple[str, str], ...] = (
     ("ANTHROPIC_API_KEY", "Anthropic Claude API (Kademe 2 Ücretli)"),
     ("OPENAI_API_KEY", "OpenAI API (Kademe 2 Ücretli)"),
 )
+
+
+def _sanitize_env_value(value: str) -> str:
+    """Satır sonu ve kontrol karakterlerini temizleyerek .env enjeksiyonunu önler."""
+    return value.replace("\r", "").replace("\n", "").replace("\x00", "").strip()
 
 
 def load_local_env(env_path: Path) -> dict[str, str]:
@@ -40,7 +48,7 @@ def load_local_env(env_path: Path) -> dict[str, str]:
             continue
         k, v = line.split("=", 1)
         k = k.strip()
-        v = v.strip().strip('"').strip("'")
+        v = _sanitize_env_value(v).strip('"').strip("'")
         data[k] = v
         if v:
             os.environ[k] = v
@@ -51,18 +59,22 @@ def save_local_env(env_path: Path, updates: dict[str, str]) -> None:
     """Anahtarları yalnızca yerel .env dosyasına kaydeder; loglamaz."""
     existing = load_local_env(env_path)
     for k, v in updates.items():
-        clean = v.strip()
-        existing[k] = clean
+        clean_key = k.strip()
+        if not _ENV_KEY_RE.match(clean_key):
+            continue
+        clean = _sanitize_env_value(v)
+        existing[clean_key] = clean
         if clean:
-            os.environ[k] = clean
-        elif k in os.environ:
-            os.environ.pop(k, None)
+            os.environ[clean_key] = clean
+        elif clean_key in os.environ:
+            os.environ.pop(clean_key, None)
 
     lines = [
         "# BilgeDive yerel ortam degiskenleri (.gitignore icindedir, asla Git'e eklenmez)",
     ]
     for k, v in existing.items():
-        lines.append(f"{k}={v}")
+        if _ENV_KEY_RE.match(k):
+            lines.append(f"{k}={_sanitize_env_value(v)}")
     env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

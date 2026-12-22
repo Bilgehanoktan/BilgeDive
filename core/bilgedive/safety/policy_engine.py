@@ -20,6 +20,20 @@ from bilgedive.core.models import (
 
 ApprovalHandler = Callable[[ProposedAction, PolicyDecision], Awaitable[bool]]
 
+_HOTKEY_ALIASES: dict[str, str] = {
+    "control": "ctrl",
+    "lctrl": "ctrl",
+    "rctrl": "ctrl",
+    "windows": "win",
+    "super": "win",
+    "meta": "win",
+    "cmd": "win",
+    "escape": "esc",
+    "del": "delete",
+    "return": "enter",
+    "menu": "alt",
+}
+
 
 class PolicyProfile(str, Enum):
     STEP_BY_STEP = "step_by_step"
@@ -30,6 +44,18 @@ class PolicyProfile(str, Enum):
 def _normalize_tr(text: str) -> str:
     """Türkçe büyük İ (i+combining dot) ve İngilizce büyük I ile güvenli küçük harf dönüşümü."""
     return text.replace("İ", "i").lower().replace("\u0307", "")
+
+
+def _iter_strings(obj: Any):
+    """İç içe dict/list/tuple yapılarındaki tüm değerleri özyinelemeli metin olarak üretir."""
+    if isinstance(obj, dict):
+        for v in obj.values():
+            yield from _iter_strings(v)
+    elif isinstance(obj, (list, tuple, set)):
+        for item in obj:
+            yield from _iter_strings(item)
+    elif obj is not None:
+        yield str(obj)
 
 
 @dataclass(slots=True)
@@ -71,7 +97,11 @@ class PolicyConfig:
 
     @staticmethod
     def _normalize_hotkey(hotkey: str) -> str:
-        parts = [p.strip().lower() for p in hotkey.split("+") if p.strip()]
+        parts = [
+            _HOTKEY_ALIASES.get(p.strip().lower(), p.strip().lower())
+            for p in hotkey.split("+")
+            if p.strip()
+        ]
         return "+".join(sorted(parts))
 
 
@@ -215,7 +245,7 @@ class PolicyEngine:
         return ""
 
     def _find_high_risk_keyword(self, args: dict[str, Any]) -> str | None:
-        searchable = _normalize_tr(" ".join(str(v) for v in args.values()))
+        searchable = _normalize_tr(" ".join(_iter_strings(args)))
         for kw in self.config.high_risk_keywords:
             if _normalize_tr(kw) in searchable:
                 return kw

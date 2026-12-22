@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-import subprocess
+import asyncio
+import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -82,19 +84,42 @@ class DevBridge:
             if not await self.policy.request_approval(action, decision):
                 return CommandResult(ok=False, returncode=-2, stdout="", stderr="APPROVAL_REJECTED")
 
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", command],
-            cwd=str(self.workspace),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-            check=False,
-        )
+        shell_exe = "powershell"
+        if sys.platform != "win32":
+            shell_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                shell_exe,
+                "-NoProfile",
+                "-Command",
+                command,
+                cwd=str(self.workspace),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as exc:
+            return CommandResult(ok=False, returncode=-4, stdout="", stderr=f"SHELL_NOT_FOUND: {exc}")
+
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
+        except TimeoutError:
+            proc.kill()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except TimeoutError:
+                pass
+            return CommandResult(
+                ok=False,
+                returncode=-3,
+                stdout="",
+                stderr=f"TIMEOUT: Komut {timeout_sec:.1f}s içinde tamamlanmadı.",
+            )
+
+        returncode = proc.returncode if proc.returncode is not None else -1
         return CommandResult(
-            ok=proc.returncode == 0,
-            returncode=proc.returncode,
-            stdout=proc.stdout,
-            stderr=proc.stderr,
+            ok=returncode == 0,
+            returncode=returncode,
+            stdout=stdout_b.decode("utf-8", errors="replace"),
+            stderr=stderr_b.decode("utf-8", errors="replace"),
         )

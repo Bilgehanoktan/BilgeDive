@@ -1,5 +1,5 @@
 {
-  "_comment": "BilgeDive hazir MCP sunucu baglantilari. Kullanmak icin config/mcp_servers.json olarak kopyalayin.",
+  "_comment": "BilgeDive hazir MCP sunucu baglantilari. Kullanmak icin config/mcp_servers.json olarak kopyalayin ve npx paket surumlerini sabitleyin.",
   "mcpServers": {
     "deskdive": {
       "enabled": false,
@@ -13,7 +13,7 @@
       "description": "Tarayici ve web uygulamasi DOM kontrolu (@playwright/mcp)",
       "transport": "stdio",
       "command": "npx",
-      "args": ["-y", "@playwright/mcp@latest"]
+      "args": ["-y", "@playwright/mcp"]
     },
     "github": {
       "enabled": false,
@@ -25,10 +25,10 @@
     },
     "filesystem": {
       "enabled": false,
-      "description": "Yetkili proje klasorlerinde dosya okuma/yazma",
+      "description": "Yetkili proje klasorlerinde dosya okuma/yazma (kendi proje yolunuzla degistirin)",
       "transport": "stdio",
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "E:\\Projeler\\BilgeDive"]
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "./"]
     }
   }
 }
