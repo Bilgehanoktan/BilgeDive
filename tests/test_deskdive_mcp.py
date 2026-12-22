@@ -134,3 +134,28 @@ async def test_observe_parses_v042_image_and_attaches_envelope_to_desktop_act() 
             await executor.call_tool("deskdive.get_active_window", {})
 
     await executor.close()
+
+
+@pytest.mark.asyncio
+async def test_resume_session_sends_session_resume_tool_call() -> None:
+    fake_proc = FakeStdioProcess(
+        responses=[
+            {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05"}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {"content": [{"type": "text", "text": json.dumps({"state": "running"})}]},
+            },
+        ]
+    )
+    executor = DeskDiveMCPExecutor(
+        command=["deskdive", "mcp"],
+        lease_lock=DesktopLeaseLock(),
+        precheck_foreground=False,
+    )
+    with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=fake_proc)):
+        await executor.start()
+        res = await executor.resume_session()
+        assert res == {"state": "running"}
+        assert fake_proc.written[-1]["params"]["name"] == "session_resume"
+    await executor.close()

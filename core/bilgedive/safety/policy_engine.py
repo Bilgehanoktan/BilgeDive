@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -72,7 +73,12 @@ class PolicyConfig:
     @classmethod
     def from_yaml(cls, path: str | Path) -> PolicyConfig:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        profile_raw = str(raw.get("profile", PolicyProfile.CONFIRM_DESTRUCTIVE.value))
+        profile_raw = os.getenv(
+            "BILGEDIVE_POLICY_PROFILE",
+            str(raw.get("profile", PolicyProfile.CONFIRM_DESTRUCTIVE.value)),
+        ).strip()
+        if profile_raw not in {p.value for p in PolicyProfile}:
+            profile_raw = PolicyProfile.CONFIRM_DESTRUCTIVE.value
         return cls(
             profile=PolicyProfile(profile_raw),
             approval_ttl_sec=float(raw.get("approval_ttl_sec", 30.0)),
@@ -236,6 +242,14 @@ class PolicyEngine:
         if action.tool in {"deskdive.hotkey", "hotkey"}:
             return str(action.args.get("keys", ""))
         if action.tool in {"deskdive.desktop_act", "desktop_act"}:
+            raw_act = action.args.get("action")
+            if isinstance(raw_act, dict) and isinstance(raw_act.get("key"), dict):
+                key_obj = raw_act["key"]
+                chord = key_obj.get("chord") or key_obj.get("combo") or key_obj.get("keys")
+                if isinstance(chord, list):
+                    return "+".join(str(k) for k in chord)
+                if isinstance(chord, str):
+                    return chord
             act_type = str(action.args.get("action", action.args.get("kind", ""))).lower()
             if act_type in {"hotkey", "shortcut", "key_combo"} or "keys" in action.args:
                 keys = action.args.get("keys", "")

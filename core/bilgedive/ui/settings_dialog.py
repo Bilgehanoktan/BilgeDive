@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from bilgedive.core.models import RoutingMode
+from bilgedive.safety.policy_engine import PolicyProfile
 
 _ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
@@ -87,16 +88,17 @@ class SettingsDialog(QDialog):
         self,
         env_path: Path,
         current_mode: RoutingMode = RoutingMode.FREE_ONLY,
+        current_profile: PolicyProfile = PolicyProfile.CONFIRM_DESTRUCTIVE,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.env_path = env_path
-        self.setWindowTitle("BilgeDive — Model & API Ayarları")
-        self.setMinimumWidth(460)
+        self.setWindowTitle("BilgeDive — Model, Onay & API Ayarları")
+        self.setMinimumWidth(480)
         self._inputs: dict[str, QLineEdit] = {}
-        self._build_ui(current_mode)
+        self._build_ui(current_mode, current_profile)
 
-    def _build_ui(self, current_mode: RoutingMode) -> None:
+    def _build_ui(self, current_mode: RoutingMode, current_profile: PolicyProfile) -> None:
         existing = load_local_env(self.env_path)
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -117,6 +119,25 @@ class SettingsDialog(QDialog):
         if idx >= 0:
             self.mode_combo.setCurrentIndex(idx)
         form.addRow("Çalışma Modu:", self.mode_combo)
+
+        self.profile_combo = QComboBox()
+        self.profile_combo.addItem(
+            "Dengeli — Editör/Masaüstü Otomatik, Tarayıcı & Riskli İşlem Onaylı",
+            PolicyProfile.CONFIRM_DESTRUCTIVE.value,
+        )
+        self.profile_combo.addItem(
+            "Akıcı (Otonom) — Yalnız Silme / Komut / Push / Riskli Kısayolda Onay",
+            PolicyProfile.AUTONOMOUS.value,
+        )
+        self.profile_combo.addItem(
+            "Adım Adım — Her Tıklama ve Yazmada Onay İste",
+            PolicyProfile.STEP_BY_STEP.value,
+        )
+        saved_prof = existing.get("BILGEDIVE_POLICY_PROFILE", current_profile.value)
+        p_idx = self.profile_combo.findData(saved_prof)
+        if p_idx >= 0:
+            self.profile_combo.setCurrentIndex(p_idx)
+        form.addRow("Onay Profili:", self.profile_combo)
 
         for key, label in ENV_KEYS:
             box = QLineEdit()
@@ -141,7 +162,11 @@ class SettingsDialog(QDialog):
 
     def _on_save(self) -> None:
         mode_val = str(self.mode_combo.currentData())
-        updates = {"BILGEDIVE_MODE": mode_val}
+        prof_val = str(self.profile_combo.currentData())
+        updates = {
+            "BILGEDIVE_MODE": mode_val,
+            "BILGEDIVE_POLICY_PROFILE": prof_val,
+        }
         for key, box in self._inputs.items():
             updates[key] = box.text()
         save_local_env(self.env_path, updates)

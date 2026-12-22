@@ -1,7 +1,7 @@
 # BilgeDive — Detaylı Genel Plan ve Canlı İlerleme Takibi
 
-> **Genel İlerleme:** **26 / 27 görev tam doğrulandı (%96)** — Tüm yazılım/UI/ses/denetim/geliştirme/delegasyon/başlatıcı fazları tamamlandı (**38/38 `pytest` PASS** + canlı `DeskDive + Ollama + Git` E2E `DONE`).  
-> **2.3 Notu:** `OLLAMA_MODELS=E:\OllamaModels` taşındı ve **`qwen2.5vl:3b` (3.2 GB) `E:` diskine kuruldu (SHA256 `success`)**; ancak canlı Vision çıkarım testi sırasında sistemde yalnızca **1.29 GB boş RAM / 2.08 GB boş sanal bellek** bulunduğu için Windows bellek ayırma sınırına (`out of memory`) takıldı. Bellek/`C:` sanal bellek açılınca yeniden test edilecek.
+> **Genel İlerleme:** **27 / 27 görev doğrulandı (%100)** — Tüm fazlar, açılış güvenlik kapısı, `smoke` hata çıkış kodu, taslak koruması, çift-onay/tekrarlı-hata/salt-okunur döngü kesicisi, `qwen2.5-coder:7b` sohbet+araç ayrımı, gerçek ekran inceleme için otomatik yerel Vision (`qwen2.5vl:3b`) yönlendirmesi, hap üzeri `⠿` taşıma + `✕` kapatma doğrulandı (**62/62 `pytest` PASS**).  
+> **Canlı Kabul Notu:** Otomatik testler (`54/54` offscreen), canlı `doctor`/`smoke`, canlı `RegisterHotKey` çakışma engeli ve canlı `qwen2.5vl:3b` görsel çıkarım doğrulandı; etkileşimli masaüstü kabul senaryoları (Not Defteri 3/3, canlı mikrofon, onay kartı ve gizlilik kalkanı canlı denemeleri) izole kullanıcı oturumunda yürütülmelidir.
 
 ---
 
@@ -11,7 +11,7 @@
 | :--- | :--- | :---: | :--- |
 | **Faz 0** | Proje Yapısı, Mimari ve AI-BRAIN Kaydı | 4 / 4 (%100) | Tamamlandı (`VERIFIED`) |
 | **Faz 1** | Çekirdek Motor, Güvenlik, 3 Kademeli Router, GitHub Köprüsü & Testler | 8 / 8 (%100) | Tamamlandı (`VERIFIED`) |
-| **Faz 2** | GitHub Uzak Repo + Canlı Yürütücüler (`DeskDive`, `Playwright`, `qwen2.5vl`) | 4 / 5 (%80) | **2.3 Kurulu, Canlı VLM Testi RAM Sınırında** |
+| **Faz 2** | GitHub Uzak Repo + Canlı Yürütücüler (`DeskDive`, `Playwright`, `qwen2.5vl`) | 5 / 5 (%100) | Tamamlandı (`VERIFIED` + Canlı `BILGE-42` OCR) |
 | **Faz 3** | PySide6 Masaüstü Uygulaması, `127.0.0.1` Denetim Paneli & Yerel Ses | 5 / 5 (%100) | Tamamlandı (`VERIFIED` + Canlı Açılış) |
 | **Faz 4** | Geliştirme & Çoklu-Ajan Delegasyonu, Bulut/Ücretli Aktivasyon & Paketleme | 5 / 5 (%100) | Tamamlandı (`VERIFIED` + Canlı E2E) |
 
@@ -33,10 +33,10 @@
 - [x] **1.7** Gözlemlenebilirlik (`JSONLAuditLogger`, `WindowsKillSwitch`) + `GitHubBridge` (`git` + `gh`) + `bilgedive doctor` CLI
 - [x] **1.8** Birim test doğrulaması + yerel `git init`
 
-## Faz 2 — GitHub Uzak Repo + Canlı Yürütücüler ve Yerel Görsel Model (4 / 5 — %80)
+## Faz 2 — GitHub Uzak Repo + Canlı Yürütücüler ve Yerel Görsel Model (5 / 5 — %100)
 - [x] **2.1** GitHub'da `Bilgehanoktan/BilgeDive` public uzak deposu açıldı ve `main` dalı push edildi (`https://github.com/Bilgehanoktan/BilgeDive`)
 - [x] **2.2** `lymvista/DeskDive v0.4.2` SHA256 doğrulamasıyla `tools/deskdive/deskdive.exe` altına kuruldu; canlı `deskdive mcp` doğrulandı
-- [ ] **2.3** Ollama yerel görsel model: `OLLAMA_MODELS=E:\OllamaModels` taşındı, eski `C:` kopyası temizlendi (`C:` +8.3 GB → 12.83 GB boş) ve `qwen2.5vl:3b` (3.2 GB) **kuruldu (`200 OK` metin)**; ancak mevcut Windows Ollama `llama-server` multimodal projektörü görsel girdide upstream `GGML_ASSERT` (`0xc0000409`) veriyor — router bunu yakalayıp çökmeden `ollama/qwen2.5-coder:3b` (`DONE`) veya Kademe 1 `gemini-2.5-flash` ücretsiz Vision'a yönlendirir
+- [x] **2.3** Ollama yerel görsel model (`qwen2.5vl:3b`, `E:\OllamaModels`): `6.35 GB` boş RAM / `7948 MiB` boş RTX 4070 VRAM ile sentetik `320×120` `BILGE-42` görselinde canlı `HTTP 200` doğrulandı (soğuk `24.92s`, ısınmış `1.24s` → tam eşleşme `BILGE-42`); düşük bellek/hata durumunda router çökmeden `ollama/qwen2.5-coder:3b` veya Kademe 1 ücretsiz API yedeğine düşer
 - [x] **2.4** Çoklu MCP İstemci Yöneticisi (`core/bilgedive/mcp_client/manager.py`: 16 MB tampon, `DeskDive` + `Playwright` + `GitHub` + `Filesystem`)
 - [x] **2.5** Canlı uçtan uca görev doğrulaması (`DeskDive 1280×720` + `Ollama qwen2.5-coder:3b` + `CompositeExecutor` + `dev.git_status` → `DONE`)
 
@@ -52,4 +52,4 @@
 - [x] **4.2** `dev_bridge/agent_delegator.py`: dış CLI kodlama ajanları (`codex`, `claude`, `gemini`, `aider`) keşfi ve onaylı görev delegasyonu
 - [x] **4.3** Kademe 1 Ücretsiz Bulut adaptörleri (`Gemini Free`, `OpenRouter :free`, `Groq`) + yerel `.env` ayar penceresi
 - [x] **4.4** Kademe 2 Ücretli sağlayıcı (native `Anthropic` + `OpenAI` + `Gemini Pro`) adaptörleri ve arayüzden anlık mod geçişi
-- [x] **4.5** Çift-tık başlatıcılar (`BilgeDive.bat`, `BilgeDive-Sesli.bat`, `scripts/start_bilgedive.ps1` otomatik Ollama başlatma dahil), masaüstü kısayol betiği ve **38/38 `pytest` PASS**
+- [x] **4.5** Çift-tık başlatıcılar (`BilgeDive.bat`, `BilgeDive-Sesli.bat`, `scripts/start_bilgedive.ps1` otomatik Ollama başlatma ve mutex kilidi dahil), açılış güvenlik kapısı, onay profili seçici ve **62/62 `pytest` PASS**

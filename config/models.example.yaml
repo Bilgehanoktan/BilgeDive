@@ -22,8 +22,8 @@ tiers:
     num_ctx: 2048
     roles:
       fast: qwen2.5-coder:3b
-      code: qwen2.5-coder:3b
-      plan: qwen2.5-coder:3b
+      code: qwen2.5-coder:7b
+      plan: qwen2.5-coder:7b
       vision: qwen2.5vl:3b # E:\OllamaModels üzerinde RTX 4070 + 16 GB RAM için akıcı yerel görsel model
 
   # Kademe 1: Ücretsiz Bulut API Havuzu (Anahtar girilince otomatik açılır)

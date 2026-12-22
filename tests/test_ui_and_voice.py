@@ -121,3 +121,85 @@ def test_busy_goal_preserves_requests(qapp: QApplication) -> None:
     assert pill.input_box.text() == "draft"
     assert seen == ["next"]
     pill.close()
+
+
+def test_result_bar_close_button_hides_and_shrinks_pill(qapp: QApplication) -> None:
+    pill = FloatingCommandPill()
+    pill.show()
+    qapp.processEvents()
+    collapsed_height = pill.height()
+    pill_y_before = pill.pill.y()
+
+    pill.show_message("Ses: Library cublas64_12.dll is not found", is_error=True)
+    qapp.processEvents()
+    assert pill.result_bar.isVisible()
+    assert pill.height() > collapsed_height
+
+    pill.close_result_btn.click()
+    qapp.processEvents()
+    assert not pill.result_bar.isVisible()
+    assert pill.result_label.text() == ""
+    assert pill.height() <= collapsed_height + 2
+    assert pill.pill.y() == pill_y_before
+    pill.close()
+
+
+def test_pill_quit_button_and_drag_handle_move(qapp: QApplication) -> None:
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    pill = FloatingCommandPill()
+    pill.show()
+    pill.move(100, 100)
+    qapp.processEvents()
+
+    quits: list[bool] = []
+    pill.quit_requested.connect(lambda: quits.append(True))
+    pill.quit_btn.click()
+    assert quits == [True]
+
+    start_pos = pill.pos()
+    center = pill.drag_handle.rect().center()
+    QTest.mousePress(pill.drag_handle, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+    QTest.mouseMove(pill.drag_handle, center + QPoint(45, -30))
+    QTest.mouseRelease(pill.drag_handle, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center + QPoint(45, -30))
+    qapp.processEvents()
+    assert pill.pos() != start_pos
+    pill.close()
+
+
+def test_voice_cuda_runtime_error_falls_back_to_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    import bilgedive.voice.voice_ptt as voice_mod
+
+    calls: list[tuple[str, str]] = []
+
+    class FakeWhisperModel:
+        def __init__(self, model_size: str, device: str, compute_type: str) -> None:
+            calls.append((device, compute_type))
+            self.device = device
+
+        def transcribe(self, audio, language: str, vad_filter: bool):
+            if self.device == "cuda":
+                raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+            return [SimpleNamespace(text="merhaba bilgedive")], SimpleNamespace(language="tr")
+
+    monkeypatch.setattr(voice_mod, "_can_load_cuda12_runtime", lambda: True)
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "faster_whisper",
+        SimpleNamespace(WhisperModel=FakeWhisperModel),
+    )
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "ctranslate2",
+        SimpleNamespace(get_cuda_device_count=lambda: 1),
+    )
+
+    ctrl = voice_mod.VoicePushToTalkController(config=voice_mod.VoiceConfig(device="auto"))
+    audio = (0.1 * np.sin(np.linspace(0, 40 * np.pi, 8000))).astype(np.float32)
+    text = ctrl._transcribe_speech(audio)
+    assert text == "merhaba bilgedive"
+    assert calls == [("cuda", "float16"), ("cpu", "int8")]
+    assert ctrl._active_device == "cpu"
+    assert ctrl._cuda_failed is True

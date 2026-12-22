@@ -87,6 +87,78 @@ def get_foreground_window_info() -> tuple[str, str]:
         return "", ""
 
 
+_DESKDIVE_KEY_ALIASES: dict[str, str] = {
+    "ctrl": "Control",
+    "control": "Control",
+    "alt": "Alt",
+    "shift": "Shift",
+    "win": "Super",
+    "meta": "Super",
+    "super": "Super",
+    "enter": "Return",
+    "return": "Return",
+    "esc": "Escape",
+    "escape": "Escape",
+    "tab": "Tab",
+    "space": "space",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "del": "Delete",
+}
+
+
+def _normalize_target(obj: dict[str, Any]) -> dict[str, Any]:
+    if "target" in obj and isinstance(obj["target"], dict):
+        return obj
+    if "at" in obj and isinstance(obj["at"], dict):
+        pt = obj.pop("at")
+        obj["target"] = {"point": pt}
+    elif "point" in obj and isinstance(obj["point"], dict):
+        pt = obj.pop("point")
+        obj["target"] = {"point": pt}
+    elif "query" in obj and isinstance(obj["query"], str):
+        q = obj.pop("query")
+        obj["target"] = {"query": q}
+    return obj
+
+
+def normalize_desktop_act_args(raw_args: dict[str, Any]) -> dict[str, Any]:
+    """Küçük LLM'lerin eski/kısa biçimlerini gerçek DeskDive v0.4.2 JSON şemasına dönüştürür."""
+    args = dict(raw_args)
+    act = args.get("action")
+    if not isinstance(act, dict):
+        return args
+
+    act = dict(act)
+    if "click" in act and isinstance(act["click"], dict):
+        click = _normalize_target(dict(act["click"]))
+        click.setdefault("button", "left")
+        click.setdefault("count", 1)
+        act["click"] = click
+    elif "move" in act and isinstance(act["move"], dict):
+        act["move"] = _normalize_target(dict(act["move"]))
+    elif "scroll" in act and isinstance(act["scroll"], dict):
+        scroll = _normalize_target(dict(act["scroll"]))
+        scroll.setdefault("delta", -3)
+        act["scroll"] = scroll
+    elif "text" in act and isinstance(act["text"], dict):
+        val = act["text"].get("value") or act["text"].get("text") or ""
+        act["text"] = str(val)
+    elif "key" in act and isinstance(act["key"], dict):
+        key_obj = dict(act["key"])
+        if "chord" not in key_obj:
+            raw_combo = key_obj.pop("combo", None) or key_obj.pop("keys", None) or key_obj.pop("key", None)
+            if isinstance(raw_combo, str):
+                parts = [p.strip() for p in raw_combo.split("+") if p.strip()]
+                key_obj["chord"] = [_DESKDIVE_KEY_ALIASES.get(p.lower(), p) for p in parts]
+            elif isinstance(raw_combo, list):
+                key_obj["chord"] = [_DESKDIVE_KEY_ALIASES.get(str(p).lower(), str(p)) for p in raw_combo]
+        act["key"] = key_obj
+
+    args["action"] = act
+    return args
+
+
 class MCPProtocolError(RuntimeError):
     """MCP JSON-RPC 2.0 iletişim veya araç hatası."""
 
@@ -238,6 +310,8 @@ class DeskDiveMCPExecutor:
         holder_id = f"exec-{uuid.uuid4().hex[:8]}"
         args = dict(action.args)
         mcp_name = action.tool.removeprefix("deskdive.")
+        if mcp_name == "desktop_act":
+            args = normalize_desktop_act_args(args)
         if mcp_name in {"desktop_act", "overlay_annotate"} and "envelope" not in args and self.last_envelope:
             args["envelope"] = self.last_envelope
 
@@ -250,6 +324,14 @@ class DeskDiveMCPExecutor:
 
     async def session_status(self) -> dict[str, Any]:
         return await self.call_tool("deskdive.session_status", {})
+
+    async def resume_session(self) -> dict[str, Any] | None:
+        if self._proc is not None and self._proc.returncode is None:
+            try:
+                return await asyncio.wait_for(self.call_tool("deskdive.session_resume", {}), timeout=2.0)
+            except Exception:
+                return None
+        return None
 
     async def emergency_stop_session(self) -> None:
         await self.lease_lock.force_release()

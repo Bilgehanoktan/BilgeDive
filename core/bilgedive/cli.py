@@ -90,7 +90,11 @@ def cmd_doctor(workspace: Path) -> int:
 
 async def _run_live_smoke(workspace: Path) -> int:
     deskdive_bin = resolve_deskdive_binary(workspace)
+    failures: list[str] = []
     summary: dict[str, object] = {
+        "ok": False,
+        "scope": "read_only_connectivity_and_observe",
+        "failures": failures,
         "deskdive_binary": deskdive_bin,
         "deskdive_session": None,
         "deskdive_observe": None,
@@ -112,13 +116,20 @@ async def _run_live_smoke(workspace: Path) -> int:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get("http://127.0.0.1:11434/api/tags")
             resp.raise_for_status()
-            names = [m.get("name") for m in resp.json().get("models", [])]
+            names = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
             summary["ollama_health"] = {"ok": True, "models": names}
+            if not names:
+                failures.append("ollama_no_models")
     except Exception as exc:
         summary["ollama_health"] = {"ok": False, "error": str(exc)}
+        failures.append("ollama_unreachable")
 
     # 3. Gerçek DeskDive MCP canlı duman testi (yalnız salt okunur)
-    if deskdive_bin:
+    if not deskdive_bin:
+        summary["deskdive_session"] = {"ok": False, "error": "deskdive binary bulunamadı"}
+        summary["deskdive_observe"] = {"ok": False, "error": "deskdive binary bulunamadı"}
+        failures.append("deskdive_binary_missing")
+    else:
         policy_path = workspace / "config" / "policies.example.yaml"
         policy_cfg = PolicyConfig.from_yaml(policy_path) if policy_path.is_file() else PolicyConfig()
         executor = DeskDiveMCPExecutor(
@@ -131,20 +142,29 @@ async def _run_live_smoke(workspace: Path) -> int:
             st = await executor.session_status()
             summary["deskdive_session"] = {"ok": True, "state": st.get("state")}
             obs = await executor.observe()
+            has_screenshot = bool(obs.screenshot_b64)
+            has_envelope = bool(executor.last_envelope)
+            obs_ok = obs.privacy_blocked or (has_screenshot and has_envelope)
             summary["deskdive_observe"] = {
-                "ok": True,
+                "ok": obs_ok,
                 "privacy_blocked": obs.privacy_blocked,
                 "process_name": obs.process_name,
-                "has_screenshot": bool(obs.screenshot_b64),
-                "has_envelope": bool(executor.last_envelope),
+                "has_screenshot": has_screenshot,
+                "has_envelope": has_envelope,
             }
+            if not obs_ok:
+                failures.append("deskdive_observe_incomplete")
         except Exception as exc:
+            if summary["deskdive_session"] is None:
+                summary["deskdive_session"] = {"ok": False, "error": str(exc)}
             summary["deskdive_observe"] = {"ok": False, "error": str(exc)}
+            failures.append("deskdive_error")
         finally:
             await executor.close()
 
+    summary["ok"] = len(failures) == 0
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if summary["ok"] else 1
 
 
 def main(argv: list[str] | None = None) -> None:

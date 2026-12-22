@@ -5,16 +5,17 @@ from __future__ import annotations
 import ctypes
 import sys
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QMouseEvent
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -66,6 +67,7 @@ class FloatingCommandPill(QWidget):
     mode_changed = Signal(str)
     settings_requested = Signal()
     stop_requested = Signal()
+    quit_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -116,31 +118,45 @@ class FloatingCommandPill(QWidget):
         super().showEvent(event)
         self._set_win32_no_activate(True)
 
+    def paintEvent(self, event) -> None:
+        # Windows katmanlı (WA_TranslucentBackground) pencere tamponunda
+        # gizlenen alt bileşenlerden kalan hayalet pikselleri tamamen temizle.
+        painter = QPainter(self)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        painter.end()
+        super().paintEvent(event)
+
     def _build_ui(self) -> None:
         root_layout = QVBoxLayout(self)
-        root_layout.setContentsMargins(12, 12, 12, 12)
+        root_layout.setContentsMargins(8, 8, 8, 8)
         root_layout.setSpacing(6)
+        root_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        root_layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
 
         self.pill = QFrame()
         self.pill.setObjectName("pillContainer")
         self.pill.setFixedHeight(50)
-        self.pill.setMinimumWidth(680)
-
-        shadow = QGraphicsDropShadowEffect(self.pill)
-        shadow.setBlurRadius(22)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 140))
-        self.pill.setGraphicsEffect(shadow)
+        self.pill.setFixedWidth(790)
 
         layout = QHBoxLayout(self.pill)
-        layout.setContentsMargins(14, 6, 10, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(12, 6, 10, 6)
+        layout.setSpacing(7)
+
+        self.drag_handle = QLabel("⠿")
+        self.drag_handle.setObjectName("dragHandle")
+        self.drag_handle.setToolTip("Basılı tutup sürükleyerek taşı (Sağ tık: Gizle / Kapat)")
+        self.drag_handle.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.drag_handle.setFixedWidth(16)
+        self.drag_handle.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.status_dot = QLabel()
         self.status_dot.setFixedSize(10, 10)
+        self.status_dot.setCursor(Qt.CursorShape.SizeAllCursor)
 
         self.status_badge = QLabel("Hazır")
         self.status_badge.setObjectName("statusBadge")
+        self.status_badge.setCursor(Qt.CursorShape.SizeAllCursor)
 
         self.input_box = FocusableLineEdit()
         self.input_box.setObjectName("goalInput")
@@ -159,6 +175,7 @@ class FloatingCommandPill(QWidget):
 
         self.model_badge = QLabel("Ollama")
         self.model_badge.setObjectName("modelBadge")
+        self.model_badge.setCursor(Qt.CursorShape.SizeAllCursor)
         self.mic_btn = QPushButton("🎤")
         self.mic_btn.setObjectName("settingsButton")
         self.mic_btn.setToolTip("Basılı tut: konuş; bırak: gönder (Ctrl+Alt+Space)")
@@ -176,10 +193,21 @@ class FloatingCommandPill(QWidget):
 
         self.stop_btn = QPushButton("Durdur")
         self.stop_btn.setObjectName("stopButton")
+        self.stop_btn.setToolTip("Çalışan görevi durdur (Ctrl+Alt+K)")
         self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.stop_btn.clicked.connect(self.stop_requested.emit)
 
+        self.quit_btn = QPushButton("✕")
+        self.quit_btn.setObjectName("quitButton")
+        self.quit_btn.setToolTip("BilgeDive'ı kapat (Tepsiye gizlemek için sağ tıklayın)")
+        self.quit_btn.setAccessibleName("BilgeDive uygulamasını kapat")
+        self.quit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.quit_btn.setFixedSize(28, 28)
+        self.quit_btn.clicked.connect(self.quit_requested.emit)
+
+        layout.addWidget(self.drag_handle)
         layout.addWidget(self.status_dot)
         layout.addWidget(self.status_badge)
         layout.addWidget(self.input_box, stretch=1)
@@ -188,44 +216,61 @@ class FloatingCommandPill(QWidget):
         layout.addWidget(self.mic_btn)
         layout.addWidget(self.settings_btn)
         layout.addWidget(self.stop_btn)
+        layout.addWidget(self.quit_btn)
         root_layout.addWidget(self.pill)
 
         # Görev sonucu / canlı hata mesajı gösteren kapatılabilir alt şerit
         self.result_bar = QFrame()
         self.result_bar.setObjectName("resultBar")
+        self.result_bar.setFixedWidth(790)
         self.result_bar.setVisible(False)
         res_layout = QHBoxLayout(self.result_bar)
-        res_layout.setContentsMargins(14, 6, 10, 6)
+        res_layout.setContentsMargins(14, 8, 10, 8)
         res_layout.setSpacing(8)
         self.result_label = QLabel("")
         self.result_label.setObjectName("resultLabel")
         self.result_label.setWordWrap(True)
-        close_res_btn = QPushButton("✕")
-        close_res_btn.setObjectName("closeResultBtn")
-        close_res_btn.setFixedSize(22, 22)
-        close_res_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        close_res_btn.clicked.connect(lambda: self.result_bar.setVisible(False))
+        self.result_label.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.close_result_btn = QPushButton("✕")
+        self.close_result_btn.setObjectName("closeResultBtn")
+        self.close_result_btn.setToolTip("Bildirimi kapat")
+        self.close_result_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_result_btn.setFixedSize(26, 26)
+        self.close_result_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.close_result_btn.clicked.connect(self.hide_message)
         res_layout.addWidget(self.result_label, stretch=1)
-        res_layout.addWidget(close_res_btn)
+        res_layout.addWidget(self.close_result_btn, alignment=Qt.AlignmentFlag.AlignTop)
         root_layout.addWidget(self.result_bar)
+
+        for draggable in (
+            self.pill,
+            self.drag_handle,
+            self.status_dot,
+            self.status_badge,
+            self.model_badge,
+            self.result_bar,
+            self.result_label,
+        ):
+            draggable.installEventFilter(self)
 
         self.setStyleSheet(
             """
             #pillContainer {
-                background-color: rgba(15, 23, 42, 238);
-                border: 1px solid rgba(148, 163, 184, 75);
+                background-color: rgba(15, 23, 42, 244);
+                border: 1px solid rgba(148, 163, 184, 110);
                 border-radius: 25px;
             }
             #resultBar {
-                background-color: rgba(15, 23, 42, 240);
-                border: 1px solid rgba(56, 189, 248, 110);
+                background-color: rgba(15, 23, 42, 244);
+                border: 1px solid rgba(56, 189, 248, 120);
                 border-radius: 12px;
             }
             #resultLabel { color: #E2E8F0; font-size: 12px; }
             #closeResultBtn {
-                background: transparent; color: #94A3B8; border: none; font-size: 12px; font-weight: 700;
+                background: rgba(51, 65, 85, 140); color: #CBD5E1; border: none;
+                border-radius: 13px; font-size: 12px; font-weight: 700;
             }
-            #closeResultBtn:hover { color: #FFFFFF; }
+            #closeResultBtn:hover { background: rgba(239, 68, 68, 200); color: #FFFFFF; }
             #statusBadge { color: #F8FAFC; font-size: 12px; font-weight: 600; padding: 2px 6px; }
             #goalInput { background: transparent; border: none; color: #F1F5F9; font-size: 13px; }
             #modeSelector {
@@ -244,6 +289,19 @@ class FloatingCommandPill(QWidget):
                 border-radius: 12px; padding: 5px 10px; font-size: 11px; font-weight: 600;
             }
             #settingsButton:hover { background-color: rgba(71, 85, 105, 240); }
+            #dragHandle {
+                color: #94A3B8; font-size: 16px; font-weight: 700; padding: 0px 2px;
+            }
+            #dragHandle:hover { color: #F8FAFC; }
+            #quitButton {
+                background-color: rgba(51, 65, 85, 190);
+                color: #CBD5E1; border: 1px solid rgba(148, 163, 184, 70);
+                border-radius: 14px; font-size: 12px; font-weight: 700;
+            }
+            #quitButton:hover {
+                background-color: rgba(239, 68, 68, 235);
+                color: #FFFFFF; border-color: rgba(248, 113, 113, 180);
+            }
             #stopButton {
                 background-color: rgba(239, 68, 68, 215);
                 color: #FFFFFF; border: none; border-radius: 14px;
@@ -253,14 +311,41 @@ class FloatingCommandPill(QWidget):
             """
         )
 
+    def _clamp_to_screen(self) -> None:
+        screen = QApplication.primaryScreen()
+        if not screen:
+            return
+        geo = screen.availableGeometry()
+        new_x = min(max(self.x(), geo.x()), max(geo.x(), geo.right() - self.width() + 1))
+        new_y = min(max(self.y(), geo.y()), max(geo.y(), geo.bottom() - self.height() + 1))
+        if new_x != self.x() or new_y != self.y():
+            self.move(new_x, new_y)
+
+    def _sync_geometry(self) -> None:
+        layout = self.layout()
+        if layout is not None:
+            layout.invalidate()
+            layout.activate()
+        hint = self.sizeHint()
+        if hint.isValid():
+            self.resize(hint)
+        self.adjustSize()
+        self._clamp_to_screen()
+        self.update()
+
     def show_message(self, text: str, is_error: bool = False) -> None:
         self.result_label.setText(text[:360])
-        border = "rgba(239, 68, 68, 160)" if is_error else "rgba(56, 189, 248, 120)"
+        border = "rgba(239, 68, 68, 180)" if is_error else "rgba(56, 189, 248, 135)"
         self.result_bar.setStyleSheet(
-            f"#resultBar {{ background-color: rgba(15, 23, 42, 242); border: 1px solid {border}; border-radius: 12px; }}"
+            f"#resultBar {{ background-color: rgba(15, 23, 42, 244); border: 1px solid {border}; border-radius: 12px; }}"
         )
         self.result_bar.setVisible(True)
-        self.adjustSize()
+        self._sync_geometry()
+
+    def hide_message(self) -> None:
+        self.result_label.clear()
+        self.result_bar.setVisible(False)
+        self._sync_geometry()
 
     def _position_bottom_center(self) -> None:
         screen = QApplication.primaryScreen()
@@ -269,7 +354,7 @@ class FloatingCommandPill(QWidget):
         geo = screen.availableGeometry()
         self.adjustSize()
         x = geo.x() + (geo.width() - self.width()) // 2
-        y = geo.y() + geo.height() - self.height() - 28
+        y = geo.y() + geo.height() - self.height() - 40
         self.move(x, y)
 
     def _on_mode_index_changed(self, idx: int) -> None:
@@ -375,16 +460,78 @@ class FloatingCommandPill(QWidget):
         self._pulse_on = not self._pulse_on
         self._apply_dot_color(self._current_color if self._pulse_on else "#334155")
 
+    def _is_interactive_child(self, global_pt: QPoint) -> bool:
+        local_pt = self.mapFromGlobal(global_pt)
+        child = self.childAt(local_pt)
+        while child is not None and child is not self:
+            if isinstance(child, (QPushButton, QComboBox, QLineEdit)):
+                return True
+            child = child.parentWidget()
+        return False
+
+    def _show_context_menu(self, global_pt: QPoint) -> None:
+        menu = QMenu(self)
+        hide_act = QAction("Tepsiye Gizle", menu)
+        hide_act.triggered.connect(self.hide)
+        quit_act = QAction("BilgeDive'ı Kapat", menu)
+        quit_act.triggered.connect(self.quit_requested.emit)
+        menu.addAction(hide_act)
+        menu.addSeparator()
+        menu.addAction(quit_act)
+        menu.exec(global_pt)
+
+    def _start_drag(self, global_pt: QPoint) -> None:
+        self._drag_offset = global_pt - self.frameGeometry().topLeft()
+        try:
+            self.grabMouse(Qt.CursorShape.SizeAllCursor)
+        except Exception:
+            pass
+
+    def _finish_drag(self) -> None:
+        self._drag_offset = None
+        try:
+            self.releaseMouse()
+        except Exception:
+            pass
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        etype = event.type()
+        if etype == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
+            gpos = event.globalPosition().toPoint()
+            if event.button() == Qt.MouseButton.RightButton and not self._is_interactive_child(gpos):
+                self._show_context_menu(gpos)
+                return True
+            if event.button() == Qt.MouseButton.LeftButton and not self._is_interactive_child(gpos):
+                self._start_drag(gpos)
+                return True
+        elif etype == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
+            if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+                self.move(event.globalPosition().toPoint() - self._drag_offset)
+                return True
+        elif etype == QEvent.Type.MouseButtonRelease and isinstance(event, QMouseEvent):
+            if self._drag_offset is not None and event.button() == Qt.MouseButton.LeftButton:
+                self._finish_drag()
+                return True
+        return super().eventFilter(watched, event)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        gpos = event.globalPosition().toPoint()
+        if event.button() == Qt.MouseButton.RightButton:
+            self._show_context_menu(gpos)
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._start_drag(gpos)
             event.accept()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
             event.accept()
+        elif self._drag_offset is not None:
+            self._finish_drag()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        self._drag_offset = None
+        if self._drag_offset is not None:
+            self._finish_drag()
         event.accept()

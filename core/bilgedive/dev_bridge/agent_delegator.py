@@ -55,6 +55,8 @@ class AgentDelegator:
         prompt: str,
         timeout_sec: float = 180.0,
         actor_obs: Observation | None = None,
+        *,
+        pre_approved: bool = False,
     ) -> dict[str, Any]:
         if worker_name not in self.workers:
             return {"ok": False, "error": f"Tanımsız dış ajan: {worker_name}"}
@@ -67,18 +69,19 @@ class AgentDelegator:
         if not binary:
             return {"ok": False, "error": f"Kurulu değil: {spec.command}"}
 
-        obs = actor_obs or Observation(active_window="BilgeDive Delegator", process_name="windowsterminal.exe")
-        action = ProposedAction(
-            tool="dev.delegate_agent",
-            args={"worker": worker_name, "command": spec.command, "prompt": prompt},
-            model_route="dev_bridge",
-        )
-        decision = self.policy.evaluate(action, obs)
-        if decision.verdict == PolicyVerdict.DENY:
-            return {"ok": False, "error": f"POLICY_DENIED: {decision.reason}"}
-        if decision.verdict == PolicyVerdict.REQUIRE_APPROVAL:
-            if not await self.policy.request_approval(action, decision):
-                return {"ok": False, "error": "APPROVAL_REJECTED"}
+        if not pre_approved:
+            obs = actor_obs or Observation(active_window="BilgeDive Delegator", process_name="windowsterminal.exe")
+            action = ProposedAction(
+                tool="dev.delegate_agent",
+                args={"worker": worker_name, "command": spec.command, "prompt": prompt},
+                model_route="dev_bridge",
+            )
+            decision = self.policy.evaluate(action, obs)
+            if decision.verdict == PolicyVerdict.DENY:
+                return {"ok": False, "error": f"POLICY_DENIED: {decision.reason}"}
+            if decision.verdict == PolicyVerdict.REQUIRE_APPROVAL:
+                if not await self.policy.request_approval(action, decision):
+                    return {"ok": False, "error": "APPROVAL_REJECTED"}
 
         cmd = [binary] + [arg.format(prompt=prompt) for arg in spec.args_template]
         proc = await asyncio.create_subprocess_exec(

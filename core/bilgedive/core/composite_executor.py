@@ -17,6 +17,8 @@ from bilgedive.safety.policy_engine import PolicyEngine
 class CompositeExecutor:
     """Orkestratörün tüm masaüstü, geliştirme, GitHub ve dış ajan araçlarını tek kapıdan çalıştırır."""
 
+    supports_pre_approved: bool = True
+
     def __init__(
         self,
         workspace: str | Path,
@@ -30,14 +32,21 @@ class CompositeExecutor:
         self.github = GitHubBridge(repo_path=self.workspace)
         self.delegator = AgentDelegator(workspace=self.workspace, policy=policy)
         self._deskdive_ready = False
+        self.deskdive_error: str | None = None
+
+    @property
+    def is_deskdive_ready(self) -> bool:
+        return self._deskdive_ready
 
     async def start(self) -> None:
+        self.deskdive_error = None
         if self.deskdive is not None:
             try:
                 await self.deskdive.start()
                 self._deskdive_ready = True
-            except Exception:
+            except Exception as exc:
                 self._deskdive_ready = False
+                self.deskdive_error = str(exc)
 
     async def close(self) -> None:
         if self.deskdive is not None:
@@ -60,7 +69,9 @@ class CompositeExecutor:
         if self.deskdive is not None and self._deskdive_ready:
             try:
                 obs = await self.deskdive.observe()
-                if obs.uia_tree is None:
+                # Ekran görüntüsü varsa ve gerçek UIA ağacı yoksa obs.uia_tree alanını boş bırak;
+                # böylece HybridModelRouter yerel Vision (qwen2.5vl:3b) modelini gerçekten tetikler.
+                if obs.uia_tree is None and not obs.screenshot_b64:
                     obs.uia_tree = {
                         "active_window": obs.active_window,
                         "process_name": obs.process_name,
@@ -91,14 +102,15 @@ class CompositeExecutor:
             },
         )
 
-    async def execute(self, action: ProposedAction) -> dict[str, Any]:
+    async def execute(self, action: ProposedAction, *, pre_approved: bool = False) -> dict[str, Any]:
         tool = action.tool
         args = action.args
 
         # Masaüstü araçları (DeskDive MCP)
         if tool.startswith("deskdive."):
             if self.deskdive is None or not self._deskdive_ready:
-                return {"ok": False, "result": None, "error": "DeskDive MCP aktif değil."}
+                detail = f" ({self.deskdive_error})" if self.deskdive_error else ""
+                return {"ok": False, "result": None, "error": f"DeskDive MCP aktif değil{detail}."}
             return await self.deskdive.execute(action)
 
         # GitHub araçları
@@ -131,11 +143,19 @@ class CompositeExecutor:
             if "path" not in args or not str(args["path"]).strip():
                 return {"ok": False, "result": None, "error": "Eksik parametre: path"}
             try:
-                return await self.dev.write_file(str(args["path"]), str(args.get("content", "")))
+                return await self.dev.write_file(
+                    str(args["path"]),
+                    str(args.get("content", "")),
+                    pre_approved=pre_approved,
+                )
             except Exception as exc:
                 return {"ok": False, "result": None, "error": str(exc)}
         if tool in {"dev.run_command", "dev.run_tests"}:
-            res = await self.dev.run_command(str(args.get("command", "")), tool_name=tool)
+            res = await self.dev.run_command(
+                str(args.get("command", "")),
+                tool_name=tool,
+                pre_approved=pre_approved,
+            )
             return {
                 "ok": res.ok,
                 "result": {"returncode": res.returncode, "stdout": res.stdout[:4000]},
@@ -147,6 +167,7 @@ class CompositeExecutor:
             return await self.delegator.delegate(
                 worker_name=str(args.get("worker", "gemini_cli")),
                 prompt=str(args.get("prompt", "")),
+                pre_approved=pre_approved,
             )
 
         return {"ok": False, "result": None, "error": f"Bilinmeyen araç: {tool}"}

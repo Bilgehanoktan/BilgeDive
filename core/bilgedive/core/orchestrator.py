@@ -101,6 +101,7 @@ class HybridOrchestrator:
                     raise KillSwitchTriggered()
 
                 if ctx.step_index >= ctx.max_steps:
+                    ctx.final_message = f"Maksimum adım sınırına ({ctx.max_steps}) ulaşıldı; görev durduruldu."
                     self._set_state(ctx, AgentState.ABORTED)
                     self.audit.log_step(
                         {"task_id": ctx.task_id, "step": ctx.step_index, "event": "MAX_STEPS_EXCEEDED"}
@@ -113,6 +114,8 @@ class HybridOrchestrator:
                 # 1. OBSERVING
                 obs = await self._await_cancellable(self.executor.observe())
                 if obs.privacy_blocked:
+                    target = obs.process_name or obs.active_window or "Gizlilik Modu"
+                    ctx.final_message = f"Gizlilik kalkanı aktif ({target}): gözlem ve eylem engellendi."
                     self._set_state(ctx, AgentState.ABORTED)
                     self.audit.log_step(
                         {
@@ -142,11 +145,95 @@ class HybridOrchestrator:
                     )
                     break
 
+                # 2.5 Tekrarlayan başarısız veya ilerlemesiz aksiyon devre kesicisi
+                readonly_tools = {
+                    "dev.git_status",
+                    "dev.read_file",
+                    "github.repo_info",
+                    "github.list_issues",
+                    "github.list_prs",
+                }
+                repeated_readonly = (
+                    next(
+                        (
+                            rec
+                            for rec in reversed(ctx.history)
+                            if rec.ok and rec.tool == action.tool and rec.args == action.args
+                        ),
+                        None,
+                    )
+                    if action.tool in readonly_tools
+                    else None
+                )
+                if repeated_readonly is not None:
+                    preview = (repeated_readonly.result_preview or action.rationale or "Bilgi alındı.")[:320]
+                    ctx.final_message = action.rationale if action.rationale else preview
+                    self._set_state(ctx, AgentState.DONE)
+                    self.audit.log_step(
+                        {
+                            "task_id": ctx.task_id,
+                            "step": ctx.step_index,
+                            "tool": action.tool,
+                            "event": "READONLY_REPEAT_FINALIZED",
+                        }
+                    )
+                    break
+
+                if (
+                    ctx.history
+                    and ctx.history[-1].ok
+                    and not ctx.history[-1].ui_changed
+                    and ctx.history[-1].tool == action.tool
+                    and ctx.history[-1].args == action.args
+                ):
+                    ctx.final_message = (
+                        f"Aynı aksiyon ({action.tool}) ekranı değiştirmediği için döngü durduruldu."
+                    )
+                    self._set_state(ctx, AgentState.ABORTED)
+                    self.audit.log_step(
+                        {
+                            "task_id": ctx.task_id,
+                            "step": ctx.step_index,
+                            "tool": action.tool,
+                            "event": "REPEATED_NOOP_ABORTED",
+                        }
+                    )
+                    break
+
+                repeated_failure = next(
+                    (
+                        rec
+                        for rec in reversed(ctx.history[-3:])
+                        if not rec.ok
+                        and not rec.ui_changed
+                        and rec.tool == action.tool
+                        and rec.args == action.args
+                    ),
+                    None,
+                )
+                if repeated_failure is not None:
+                    err_hint = f" Son hata: {repeated_failure.error}" if repeated_failure.error else ""
+                    ctx.final_message = (
+                        f"Aynı başarısız aksiyon tekrarlandı ({action.tool}); tekrar onay istenmeden durduruldu.{err_hint}"
+                    )
+                    self._set_state(ctx, AgentState.ABORTED)
+                    self.audit.log_step(
+                        {
+                            "task_id": ctx.task_id,
+                            "step": ctx.step_index,
+                            "tool": action.tool,
+                            "event": "REPEATED_FAILURE_ABORTED",
+                            "error": repeated_failure.error,
+                        }
+                    )
+                    break
+
                 # 3. POLICY_CHECK (atlanamaz)
                 self._set_state(ctx, AgentState.POLICY_CHECK)
                 decision = self.policy.evaluate(action, obs)
 
                 if decision.verdict == PolicyVerdict.DENY:
+                    ctx.final_message = f"Politika engeli ({action.tool}): {decision.reason}"
                     self._set_state(ctx, AgentState.ABORTED)
                     self.audit.log_step(
                         {
@@ -166,6 +253,7 @@ class HybridOrchestrator:
                         self.policy.request_approval(action, decision)
                     )
                     if not approved:
+                        ctx.final_message = f"Onay reddedildi veya zaman aşımına uğradı ({action.tool}); eylem yapılmadı."
                         self._set_state(ctx, AgentState.ABORTED)
                         self.audit.log_step(
                             {
@@ -178,9 +266,13 @@ class HybridOrchestrator:
                         break
                     approval_status = "APPROVED_BY_USER"
 
-                # 4. EXECUTING
+                # 4. EXECUTING (Orkestratör zaten POLICY_CHECK + onaydan geçirdiği için çift onay engellenir)
                 self._set_state(ctx, AgentState.EXECUTING)
-                exec_result = await self._await_cancellable(self.executor.execute(action))
+                if getattr(self.executor, "supports_pre_approved", False):
+                    exec_coro = self.executor.execute(action, pre_approved=True)  # type: ignore[call-arg]
+                else:
+                    exec_coro = self.executor.execute(action)
+                exec_result = await self._await_cancellable(exec_coro)
 
                 # 5. VERIFYING
                 self._set_state(ctx, AgentState.VERIFYING)
@@ -237,6 +329,8 @@ class HybridOrchestrator:
 
                 self._set_state(ctx, AgentState.OBSERVING)
         except KillSwitchTriggered:
+            if not ctx.final_message:
+                ctx.final_message = "Acil durdurma ile görev iptal edildi."
             if ctx.state not in (AgentState.DONE, AgentState.ABORTED):
                 self._set_state(ctx, AgentState.ABORTED)
             self.audit.log_step(

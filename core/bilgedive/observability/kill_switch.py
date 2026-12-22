@@ -42,6 +42,13 @@ class WindowsKillSwitch:
         self._win_thread_id: int | None = None
         self._ready = threading.Event()
         self._register_error: str | None = None
+        self._registered = False
+
+    @property
+    def is_active(self) -> bool:
+        if sys.platform != "win32":
+            return True
+        return self._registered and self._thread is not None and self._thread.is_alive()
 
     def start(self) -> None:
         if sys.platform != "win32":
@@ -51,13 +58,15 @@ class WindowsKillSwitch:
 
         self._ready.clear()
         self._register_error = None
+        self._registered = False
         self._thread = threading.Thread(
             target=self._run_message_loop,
             name="bilgedive-kill-switch",
             daemon=True,
         )
         self._thread.start()
-        self._ready.wait(timeout=2.0)
+        if not self._ready.wait(timeout=2.0):
+            raise RuntimeError("Acil durdurma kısayol iş parçacığı zaman aşımına uğradı.")
 
         if self._register_error:
             raise RuntimeError(self._register_error)
@@ -70,19 +79,21 @@ class WindowsKillSwitch:
         self._thread.join(timeout=2.0)
         self._thread = None
         self._win_thread_id = None
+        self._registered = False
 
     def _run_message_loop(self) -> None:
-        user32 = ctypes.windll.user32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         kernel32 = ctypes.windll.kernel32
         self._win_thread_id = int(kernel32.GetCurrentThreadId())
 
         ok = user32.RegisterHotKey(None, self.hotkey_id, self.modifiers, self.vk_code)
         if not ok:
-            err_code = kernel32.GetLastError()
+            err_code = ctypes.get_last_error()
             self._register_error = f"RegisterHotKey başarısız (Win32 hata: {err_code})."
             self._ready.set()
             return
 
+        self._registered = True
         self._ready.set()
         msg = wintypes.MSG()
         try:
@@ -92,4 +103,5 @@ class WindowsKillSwitch:
                     if self.on_trigger is not None:
                         self.on_trigger()
         finally:
+            self._registered = False
             user32.UnregisterHotKey(None, self.hotkey_id)

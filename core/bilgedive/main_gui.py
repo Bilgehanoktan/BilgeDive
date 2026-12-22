@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
+from dataclasses import dataclass
 import shlex
 import socket
 import sys
@@ -12,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 from qasync import QEventLoop
 
@@ -23,7 +26,7 @@ from bilgedive.core.orchestrator import HybridOrchestrator
 from bilgedive.observability.audit_logger import JSONLAuditLogger
 from bilgedive.observability.kill_switch import WindowsKillSwitch
 from bilgedive.router.hybrid_router import HybridModelRouter, HybridRouterConfig
-from bilgedive.safety.policy_engine import PolicyConfig, PolicyEngine
+from bilgedive.safety.policy_engine import PolicyConfig, PolicyEngine, PolicyProfile
 from bilgedive.ui.approval_ui import PySideApprovalHandler
 from bilgedive.ui.floating_pill import FloatingCommandPill
 from bilgedive.ui.settings_dialog import SettingsDialog, load_local_env
@@ -70,6 +73,134 @@ def _pick_available_port(preferred: int, max_tries: int = 20) -> int:
     return preferred
 
 
+SINGLE_INSTANCE_KEY = "BilgeDive_GUI_SingleInstance_v1"
+ERROR_ALREADY_EXISTS = 183
+
+
+@dataclass(slots=True)
+class StartupReadiness:
+    """Açılış güvenlik ve alt sistem hazırlık durumu."""
+
+    kill_switch_ready: bool = True
+    kill_switch_error: str | None = None
+    deskdive_ready: bool = True
+    deskdive_error: str | None = None
+
+    def blocks_execution(self) -> bool:
+        return not self.kill_switch_ready
+
+    def startup_warning(self) -> str | None:
+        parts: list[str] = []
+        if not self.kill_switch_ready:
+            detail = f" ({self.kill_switch_error})" if self.kill_switch_error else ""
+            parts.append(
+                f"Acil durdurma kısayolu (Ctrl+Alt+K) kaydedilemedi{detail}; güvenlik nedeniyle görev çalıştırma engellendi."
+            )
+        if not self.deskdive_ready:
+            detail = f" ({self.deskdive_error})" if self.deskdive_error else ""
+            parts.append(f"DeskDive başlatılamadı{detail}; masaüstü eylemleri devre dışı.")
+        return " | ".join(parts) if parts else None
+
+
+def evaluate_goal_submission(
+    *,
+    readiness: StartupReadiness,
+    is_busy: bool,
+    source: str,
+    has_input_draft: bool,
+) -> tuple[str, str | None]:
+    """Görev gönderimini güvenlik, taslak koruması ve meşguliyet kurallarına göre değerlendirir."""
+    if readiness.blocks_execution():
+        detail = f" ({readiness.kill_switch_error})" if readiness.kill_switch_error else ""
+        return (
+            "blocked_unsafe",
+            f"Güvenli acil durdurma (Ctrl+Alt+K) aktif değil{detail}; eylem güvenlik nedeniyle engellendi.",
+        )
+    if source == "voice" and has_input_draft:
+        return (
+            "ignored_draft",
+            "Giriş kutusunda taslak var; ses isteği gönderilmedi, mevcut taslak korundu.",
+        )
+    if is_busy:
+        return ("ignored_busy", None)
+    return ("accept", None)
+
+
+class SingleInstanceGuard:
+    """Aynı anda yalnızca tek bir BilgeDive GUI örneğinin açılmasını garanti eder."""
+
+    def __init__(self, key: str = SINGLE_INSTANCE_KEY) -> None:
+        self.key = key
+        self._mutex_handle: int | None = None
+        self._server: QLocalServer | None = None
+
+    def acquire_or_notify(self) -> bool:
+        if sys.platform == "win32":
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+            kernel32.CreateMutexW.restype = ctypes.c_void_p
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_bool
+            handle = kernel32.CreateMutexW(None, False, f"Local\\{self.key}")
+            if handle:
+                last_err = ctypes.get_last_error()
+                self._mutex_handle = int(handle)
+                if last_err == ERROR_ALREADY_EXISTS:
+                    self._notify_existing()
+                    self.release()
+                    return False
+        else:
+            if self._notify_existing():
+                return False
+        return True
+
+    def _notify_existing(self) -> bool:
+        sock = QLocalSocket()
+        sock.connectToServer(self.key)
+        if sock.waitForConnected(400):
+            sock.write(b"RAISE")
+            sock.flush()
+            sock.waitForBytesWritten(300)
+            sock.disconnectFromServer()
+            return True
+        return False
+
+    def start_listener(self, on_raise: Callable[[], None]) -> None:
+        QLocalServer.removeServer(self.key)
+        server = QLocalServer()
+        if not server.listen(self.key):
+            return
+
+        def _handle_conn() -> None:
+            while server.hasPendingConnections():
+                conn = server.nextPendingConnection()
+                if conn is None:
+                    continue
+                conn.waitForReadyRead(200)
+                conn.readAll()
+                conn.disconnectFromServer()
+                conn.deleteLater()
+                on_raise()
+
+        server.newConnection.connect(_handle_conn)
+        self._server = server
+
+    def release(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            QLocalServer.removeServer(self.key)
+            self._server = None
+        if self._mutex_handle is not None and sys.platform == "win32":
+            try:
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                kernel32.CloseHandle.restype = ctypes.c_bool
+                kernel32.CloseHandle(ctypes.c_void_p(self._mutex_handle))
+            except Exception:
+                pass
+            self._mutex_handle = None
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="BilgeDive — PySide6 Masaüstü Kontrol Ajanı")
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
@@ -83,7 +214,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
+async def run_gui_app(
+    app: QApplication,
+    args: argparse.Namespace,
+    instance_guard: SingleInstanceGuard | None = None,
+) -> None:
     workspace = args.workspace.resolve()
     env_path = workspace / ".env"
     load_local_env(env_path)
@@ -144,6 +279,7 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
 
     active_task: asyncio.Task[None] | None = None
     current_mode = router_cfg.active_mode
+    readiness = StartupReadiness()
 
     def apply_mode(mode_str: str) -> None:
         nonlocal current_mode
@@ -154,8 +290,20 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
         audit.log_step({"event": "MODE_CHANGED", "mode": current_mode.value})
 
     def open_settings() -> None:
-        dlg = SettingsDialog(env_path=env_path, current_mode=current_mode)
-        dlg.settings_saved.connect(apply_mode)
+        dlg = SettingsDialog(
+            env_path=env_path,
+            current_mode=current_mode,
+            current_profile=policy.config.profile,
+        )
+
+        def _on_saved(mode_str: str) -> None:
+            apply_mode(mode_str)
+            prof_raw = str(dlg.profile_combo.currentData())
+            if prof_raw in {p.value for p in PolicyProfile}:
+                policy.config.profile = PolicyProfile(prof_raw)
+                audit.log_step({"event": "POLICY_PROFILE_CHANGED", "profile": prof_raw})
+
+        dlg.settings_saved.connect(_on_saved)
         dlg.exec()
 
     def trigger_stop(source: str) -> None:
@@ -165,6 +313,8 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
 
     async def execute_goal(goal: str) -> None:
         kill_event.clear()
+        if executor.deskdive is not None and executor.is_deskdive_ready:
+            await executor.deskdive.resume_session()
         tray.set_active_icon()
         pill.show_message(f"Çalıştırılıyor: {goal}", is_error=False)
         ctx = TaskContext(
@@ -180,48 +330,94 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
                 summary = res.final_message or f"Tamamlandı ({res.step_index} adım)."
                 pill.show_message(summary, is_error=False)
             else:
-                pill.show_message(f"Görev durduruldu ({res.state.value}, {res.step_index} adım). Ayrıntı: http://127.0.0.1:{args.audit_port}", is_error=True)
+                reason = f"{res.final_message} " if res.final_message else ""
+                pill.show_message(
+                    f"{reason}Görev durduruldu ({res.state.value}, {res.step_index} adım). Ayrıntı: http://127.0.0.1:{audit_port}",
+                    is_error=True,
+                )
         except Exception as exc:
             pill.set_state(AgentState.ABORTED)
             pill.show_message(f"Hata: {exc}", is_error=True)
             audit.log_step({"task_id": ctx.task_id, "event": "UNHANDLED_ERROR", "error": str(exc)})
 
-    def on_goal_submitted(goal: str) -> None:
+    def on_goal_submitted(goal: str, source: str = "text") -> None:
         nonlocal active_task
-        if active_task is not None and not active_task.done():
-            audit.log_step({"event": "GOAL_IGNORED_BUSY", "goal": goal})
+        is_busy = active_task is not None and not active_task.done()
+        has_draft = bool(pill.input_box.text().strip())
+        verdict, message = evaluate_goal_submission(
+            readiness=readiness,
+            is_busy=is_busy,
+            source=source,
+            has_input_draft=has_draft,
+        )
+        if verdict == "blocked_unsafe":
+            audit.log_step(
+                {
+                    "event": "GOAL_BLOCKED_UNSAFE_STARTUP",
+                    "source": source,
+                    "goal": goal,
+                    "error": readiness.kill_switch_error,
+                }
+            )
+            pill.set_state(AgentState.ABORTED)
+            if message:
+                pill.show_message(message, is_error=True)
+            return
+        if verdict == "ignored_draft":
+            audit.log_step({"event": "VOICE_GOAL_IGNORED_DRAFT", "goal": goal})
+            if message:
+                pill.show_message(message, is_error=True)
+            return
+        if verdict == "ignored_busy":
+            audit.log_step({"event": "GOAL_IGNORED_BUSY", "source": source, "goal": goal})
             pill.notify_busy(goal)
             return
         active_task = asyncio.create_task(execute_goal(goal))
 
-    pill.goal_submitted.connect(on_goal_submitted)
+    pill.goal_submitted.connect(lambda text: on_goal_submitted(text, source="text"))
     pill.mode_changed.connect(apply_mode)
     pill.settings_requested.connect(open_settings)
     pill.stop_requested.connect(lambda: trigger_stop("floating_pill"))
+    pill.quit_requested.connect(app.quit)
     tray.settings_requested.connect(open_settings)
     tray.stop_requested.connect(lambda: trigger_stop("system_tray"))
     tray.quit_requested.connect(app.quit)
+
+    def run_on_ui(fn: Callable[..., None], *cb_args) -> None:
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(fn, *cb_args)
 
     voice = None
     if args.enable_voice:
         from bilgedive.voice.voice_ptt import VoiceConfig, VoicePushToTalkController
 
+        def _on_voice_error(msg: str) -> None:
+            audit.log_step({"event": "VOICE_ERROR", "error": msg})
+            pill.show_message(f"Ses: {msg}", is_error=True)
+
         voice = VoicePushToTalkController(config=VoiceConfig(model_size=args.whisper_model, language="tr"))
-        voice.transcript_ready.connect(on_goal_submitted)
-        voice.listening_changed.connect(lambda active: pill.set_voice_status("listening" if active else "idle"))
-        voice.transcribing_changed.connect(lambda active: pill.set_voice_status("transcribing" if active else "idle"))
-        voice.voice_error.connect(lambda msg: audit.log_step({"event": "VOICE_ERROR", "error": msg}))
+        voice.transcript_ready.connect(lambda text: run_on_ui(on_goal_submitted, text, "voice"))
+        voice.listening_changed.connect(
+            lambda active: run_on_ui(pill.set_voice_status, "listening" if active else "idle")
+        )
+        voice.transcribing_changed.connect(
+            lambda active: run_on_ui(pill.set_voice_status, "transcribing" if active else "idle")
+        )
+        voice.voice_error.connect(lambda msg: run_on_ui(_on_voice_error, msg))
         pill.mic_btn.pressed.connect(lambda: voice.set_ui_pressed(True))
         pill.mic_btn.released.connect(lambda: voice.set_ui_pressed(False))
         pill.mic_btn.setEnabled(True)
-        voice.voice_error.connect(lambda msg: pill.show_message(f"Ses: {msg}", is_error=True))
         voice.start()
 
     def on_privacy_changed(enabled: bool) -> None:
         policy.global_privacy_mode = enabled
         if voice is not None:
-            voice.stop() if enabled else voice.start()
-            pill.mic_btn.setEnabled(not enabled)
+            if enabled or readiness.blocks_execution():
+                voice.stop()
+                pill.mic_btn.setEnabled(False)
+            else:
+                voice.start()
+                pill.mic_btn.setEnabled(True)
 
     tray.privacy_mode_changed.connect(on_privacy_changed)
 
@@ -242,16 +438,56 @@ async def run_gui_app(app: QApplication, args: argparse.Namespace) -> None:
     )
     try:
         kill_switch.start()
+        readiness.kill_switch_ready = kill_switch.is_active
     except RuntimeError as exc:
+        readiness.kill_switch_ready = False
+        readiness.kill_switch_error = str(exc)
         audit.log_step({"event": "KILL_SWITCH_REGISTER_FAILED", "error": str(exc)})
 
     try:
         await executor.start()
+        readiness.deskdive_ready = executor.is_deskdive_ready
+        readiness.deskdive_error = executor.deskdive_error
+        if not readiness.deskdive_ready:
+            audit.log_step(
+                {
+                    "event": "DESKDIVE_START_FAILED",
+                    "error": readiness.deskdive_error or "DeskDive hazır değil",
+                }
+            )
     except Exception as exc:
+        readiness.deskdive_ready = False
+        readiness.deskdive_error = str(exc)
         audit.log_step({"event": "DESKDIVE_START_FAILED", "error": str(exc)})
 
+    if readiness.blocks_execution():
+        if voice is not None:
+            voice.stop()
+            pill.mic_btn.setEnabled(False)
+        pill.set_state(AgentState.ABORTED)
+
+    if instance_guard is not None:
+        def _bring_to_front() -> None:
+            pill.show()
+            pill.raise_()
+            pill.update()
+
+        instance_guard.start_listener(_bring_to_front)
+
     pill.show()
-    audit.log_step({"event": "BILGEDIVE_GUI_STARTED", "mode": current_mode.value, "deskdive_cmd": deskdive_cmd})
+    startup_warning = readiness.startup_warning()
+    if startup_warning:
+        pill.show_message(startup_warning, is_error=True)
+
+    audit.log_step(
+        {
+            "event": "BILGEDIVE_GUI_STARTED",
+            "mode": current_mode.value,
+            "deskdive_cmd": deskdive_cmd,
+            "kill_switch_ready": readiness.kill_switch_ready,
+            "deskdive_ready": readiness.deskdive_ready,
+        }
+    )
 
     try:
         await close_event.wait()
@@ -277,10 +513,18 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+
+    guard = SingleInstanceGuard()
+    if not guard.acquire_or_notify():
+        return
+
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
-    with loop:
-        loop.run_until_complete(run_gui_app(app, args))
+    try:
+        with loop:
+            loop.run_until_complete(run_gui_app(app, args, instance_guard=guard))
+    finally:
+        guard.release()
 
 
 if __name__ == "__main__":

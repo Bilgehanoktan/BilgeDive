@@ -235,7 +235,7 @@ def create_audit_app(log_dir: str | Path = "logs") -> FastAPI:
 
 def run_audit_server(log_dir: str | Path = "logs", port: int = 8765) -> None:
     app = create_audit_app(log_dir=log_dir)
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
 
 
 if __name__ == "__main__":
