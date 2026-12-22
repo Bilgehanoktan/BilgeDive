@@ -63,6 +63,25 @@ class DesktopLeaseLock:
                 )
             await asyncio.sleep(0.05)
 
+    async def renew(
+        self,
+        holder_id: str,
+        ttl_sec: float | None = None,
+    ) -> LeaseInfo | None:
+        """Aktif kilit aynı holder_id'ye aitse TTL süresini yeniler."""
+        ttl = ttl_sec if ttl_sec is not None else self.default_ttl_sec
+        async with self._guard:
+            now = time.monotonic()
+            self._clear_if_expired(now)
+            if self._current is not None and self._current.holder_id == holder_id:
+                self._current = LeaseInfo(
+                    holder_id=holder_id,
+                    acquired_at=self._current.acquired_at,
+                    expires_at=now + ttl,
+                )
+                return self._current
+            return None
+
     async def release(self, holder_id: str) -> None:
         async with self._guard:
             if self._current is not None and self._current.holder_id == holder_id:

@@ -99,7 +99,7 @@ class TaskContext:
     task_id: str
     goal: str
     actor: str = "user_cli"
-    mode: RoutingMode = RoutingMode.FREE_ONLY
+    mode: RoutingMode | None = None
     state: AgentState = AgentState.IDLE
     step_index: int = 0
     max_steps: int = 15

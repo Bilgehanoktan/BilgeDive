@@ -409,7 +409,11 @@ class DeskDiveMCPExecutor:
         obs.screenshot_b64 = str(shot) if shot else None
         return obs
 
-    async def _execute_calculator_expression(self, expr: str) -> dict[str, Any]:
+    async def _execute_calculator_expression(
+        self,
+        expr: str,
+        holder_id: str | None = None,
+    ) -> dict[str, Any]:
         """UWP CalculatorApp.exe Unicode metin enjeksiyonunu yoksaydığı için fiziksel tuş dizisi gönderir."""
         cleaned = (
             expr.replace("×", "*")
@@ -428,14 +432,26 @@ class DeskDiveMCPExecutor:
             keys.append("=")
 
         last_res: dict[str, Any] = {}
+        sent_keys: list[str] = []
         for ch in keys:
-            # Her tuş öncesi taze envelope al
-            await self.observe()
+            # Her tuş öncesi taze envelope ve gizlilik kontrolü al
+            obs = await self.observe()
+            if obs.privacy_blocked:
+                return {
+                    "ok": False,
+                    "result": None,
+                    "error": "privacy_blocked: Gizlilik korumalı pencere/mod tespit edildi; hesap makinesi girişi iptal edildi.",
+                    "cancelled": True,
+                    "reason": "privacy_blocked",
+                }
+            if holder_id:
+                await self.lease_lock.renew(holder_id)
             step_args: dict[str, Any] = {"action": {"key": {"chord": [ch]}}}
             if self.last_envelope:
                 step_args["envelope"] = self.last_envelope
             last_res = await self.call_tool("deskdive.desktop_act", step_args)
-        return {"ok": True, "result": {"sent_keys": keys, "last": last_res}, "error": None}
+            sent_keys.append(ch)
+        return {"ok": True, "result": {"sent_keys": sent_keys, "last": last_res}, "error": None}
 
     async def execute(self, action: ProposedAction) -> dict[str, Any]:
         holder_id = f"exec-{uuid.uuid4().hex[:8]}"
@@ -450,7 +466,7 @@ class DeskDiveMCPExecutor:
                 if isinstance(act.get("text"), str) and act["text"].strip():
                     async with self.lease_lock.hold(holder_id=holder_id, wait_timeout_sec=2.0):
                         try:
-                            return await self._execute_calculator_expression(act["text"])
+                            return await self._execute_calculator_expression(act["text"], holder_id=holder_id)
                         except Exception as exc:
                             return {"ok": False, "result": None, "error": str(exc)}
                 if isinstance(act.get("key"), dict) and act["key"].get("chord") == ["Return"]:
@@ -463,7 +479,15 @@ class DeskDiveMCPExecutor:
                 if mcp_name == "desktop_act" and self.animate_cursor:
                     pt = _extract_pointer_target_point(args)
                     if pt is not None:
-                        await smooth_glide_cursor_normalized(pt[0], pt[1])
+                        moved = await smooth_glide_cursor_normalized(pt[0], pt[1])
+                        if not moved:
+                            return {
+                                "ok": False,
+                                "result": None,
+                                "error": "user_takeover: Kullanıcı fare kontrolünü devraldı; tıklama iptal edildi.",
+                                "cancelled": True,
+                                "reason": "user_takeover",
+                            }
                 result = await self.call_tool(action.tool, args)
                 return {"ok": True, "result": result, "error": None}
             except Exception as exc:

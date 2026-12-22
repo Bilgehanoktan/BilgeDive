@@ -216,3 +216,97 @@ async def test_execute_glides_cursor_before_click_when_animate_cursor_enabled() 
     assert res["ok"] is True
     assert glided == [(0.6, 0.4)]
     await executor.close()
+
+
+@pytest.mark.asyncio
+async def test_execute_aborts_without_call_tool_on_user_takeover() -> None:
+    executor = DeskDiveMCPExecutor(
+        command=["deskdive", "mcp"],
+        lease_lock=DesktopLeaseLock(),
+        precheck_foreground=False,
+        animate_cursor=True,
+    )
+    executor.call_tool = AsyncMock(return_value={"ok": True})  # type: ignore[method-assign]
+
+    with patch(
+        "bilgedive.control.deskdive_mcp.smooth_glide_cursor_normalized",
+        AsyncMock(return_value=False),
+    ):
+        res = await executor.execute(
+            ProposedAction(
+                tool="deskdive.desktop_act",
+                args={"action": {"click": {"target": {"point": {"x": 0.5, "y": 0.5}}, "button": "left", "count": 1}}},
+                model_route="ollama/test",
+            )
+        )
+
+    assert res["ok"] is False
+    assert res.get("cancelled") is True
+    assert res.get("reason") == "user_takeover"
+    assert "user_takeover" in (res.get("error") or "")
+    executor.call_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_calculator_expression_stops_on_privacy_blocked_and_renews_lease() -> None:
+    from bilgedive.core.models import Observation
+
+    lease_lock = DesktopLeaseLock(default_ttl_sec=10.0)
+    renew_spy = AsyncMock(wraps=lease_lock.renew)
+    lease_lock.renew = renew_spy  # type: ignore[method-assign]
+
+    executor = DeskDiveMCPExecutor(
+        command=["deskdive", "mcp"],
+        lease_lock=lease_lock,
+        precheck_foreground=False,
+    )
+
+    obs_calls = 0
+
+    async def fake_observe() -> Observation:
+        nonlocal obs_calls
+        obs_calls += 1
+        executor.last_envelope = {"observation_id": obs_calls}
+        # 3. karakter adımında gizlilik engeli gelsin
+        if obs_calls == 3:
+            return Observation(active_window="KeePass", process_name="keepass.exe", privacy_blocked=True)
+        return Observation(active_window="Hesap Makinesi", process_name="CalculatorApp.exe", privacy_blocked=False)
+
+    executor.observe = fake_observe  # type: ignore[method-assign]
+    executor.call_tool = AsyncMock(return_value={"ok": True})  # type: ignore[method-assign]
+
+    async with lease_lock.hold(holder_id="calc-holder", wait_timeout_sec=1.0):
+        res = await executor._execute_calculator_expression("12+34", holder_id="calc-holder")
+
+    assert res["ok"] is False
+    assert res.get("reason") == "privacy_blocked"
+    # Sadece ilk 2 karakter ('1', '2') için desktop_act çağrılmış olmalı; kalanlar çağrılmamalı
+    assert executor.call_tool.await_count == 2
+    assert renew_spy.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_calculator_expression_renews_lease_across_long_expression() -> None:
+    from bilgedive.core.models import Observation
+
+    lease_lock = DesktopLeaseLock(default_ttl_sec=5.0)
+    renew_spy = AsyncMock(wraps=lease_lock.renew)
+    lease_lock.renew = renew_spy  # type: ignore[method-assign]
+
+    executor = DeskDiveMCPExecutor(
+        command=["deskdive", "mcp"],
+        lease_lock=lease_lock,
+        precheck_foreground=False,
+    )
+    executor.observe = AsyncMock(  # type: ignore[method-assign]
+        return_value=Observation(active_window="Hesap Makinesi", process_name="CalculatorApp.exe", privacy_blocked=False)
+    )
+    executor.call_tool = AsyncMock(return_value={"ok": True})  # type: ignore[method-assign]
+
+    async with lease_lock.hold(holder_id="calc-long", wait_timeout_sec=1.0):
+        res = await executor._execute_calculator_expression("12345+67890", holder_id="calc-long")
+
+    assert res["ok"] is True
+    # "12345+67890=" -> 12 tuş, her adımda lease yenilenmeli
+    assert renew_spy.await_count == 12
+    assert executor.call_tool.await_count == 12

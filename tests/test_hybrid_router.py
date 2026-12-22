@@ -221,3 +221,54 @@ async def test_pro_max_uses_anthropic_native_adapter(monkeypatch: pytest.MonkeyP
     assert action.model_route == "anthropic_paid/claude-sonnet-4-6"
     assert action.is_final is True
     await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config_mode", [RoutingMode.PRO_MAX, RoutingMode.HYBRID_FREE_FIRST])
+async def test_task_level_free_only_never_calls_cloud_apis(
+    monkeypatch: pytest.MonkeyPatch,
+    config_mode: RoutingMode,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "free-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "paid-key")
+    called_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called_hosts.append(request.url.host or "")
+        return httpx.Response(500, text="Ollama unavailable")
+
+    cfg = HybridRouterConfig(
+        active_mode=config_mode,
+        allow_paid_escalation=True,
+        cloud_free_enabled=True,
+        cloud_free_providers=[
+            CloudProviderSpec(
+                name="gemini_free",
+                tier="cloud_free",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                api_key_env="GEMINI_API_KEY",
+                plan_model="gemini-2.5-flash",
+            )
+        ],
+        cloud_paid_enabled=True,
+        cloud_paid_providers=[
+            CloudProviderSpec(
+                name="openai_paid",
+                tier="cloud_paid",
+                base_url="https://api.openai.com/v1",
+                api_key_env="OPENAI_API_KEY",
+                plan_model="gpt-5",
+            )
+        ],
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    router = HybridModelRouter(cfg, http_client=client)
+    ctx = TaskContext(task_id="t_lock", goal="Yerel kal", mode=RoutingMode.FREE_ONLY)
+    obs = Observation(active_window="Notlar", process_name="notepad.exe", uia_tree={"ok": True})
+
+    with pytest.raises(ModelRoutingError):
+        await router.plan_next(ctx, obs)
+
+    assert called_hosts
+    assert all(host == "127.0.0.1" for host in called_hosts)
+    await client.aclose()

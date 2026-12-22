@@ -102,6 +102,20 @@ class StartupReadiness:
         return " | ".join(parts) if parts else None
 
 
+def apply_routing_mode(
+    router_cfg: HybridRouterConfig,
+    mode_str: str,
+    *,
+    allow_paid_escalation: bool | None = None,
+) -> RoutingMode:
+    """Aktif yönlendirme modunu günceller; kullanıcı açıkça belirtmedikçe allow_paid_escalation değerini ezmez."""
+    new_mode = RoutingMode(mode_str)
+    router_cfg.active_mode = new_mode
+    if allow_paid_escalation is not None:
+        router_cfg.allow_paid_escalation = allow_paid_escalation
+    return new_mode
+
+
 def evaluate_goal_submission(
     *,
     readiness: StartupReadiness,
@@ -283,9 +297,7 @@ async def run_gui_app(
 
     def apply_mode(mode_str: str) -> None:
         nonlocal current_mode
-        current_mode = RoutingMode(mode_str)
-        base_router.config.active_mode = current_mode
-        base_router.config.allow_paid_escalation = current_mode != RoutingMode.FREE_ONLY
+        current_mode = apply_routing_mode(base_router.config, mode_str)
         pill.set_routing_mode(current_mode)
         audit.log_step({"event": "MODE_CHANGED", "mode": current_mode.value})
 

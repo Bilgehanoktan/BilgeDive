@@ -218,3 +218,19 @@ def test_voice_cuda_runtime_error_falls_back_to_cpu(monkeypatch: pytest.MonkeyPa
     assert calls == [("cuda", "float16"), ("cpu", "int8")]
     assert ctrl._active_device == "cpu"
     assert ctrl._cuda_failed is True
+
+
+def test_apply_routing_mode_preserves_allow_paid_escalation_false() -> None:
+    from bilgedive.main_gui import apply_routing_mode
+    from bilgedive.router.hybrid_router import HybridRouterConfig
+
+    cfg = HybridRouterConfig(active_mode=RoutingMode.FREE_ONLY, allow_paid_escalation=False)
+    new_mode = apply_routing_mode(cfg, RoutingMode.HYBRID_FREE_FIRST.value)
+    assert new_mode == RoutingMode.HYBRID_FREE_FIRST
+    assert cfg.active_mode == RoutingMode.HYBRID_FREE_FIRST
+    assert cfg.allow_paid_escalation is False
+
+    # Yalnızca açık kullanıcı onayı/ayarı verildiğinde değişmeli
+    apply_routing_mode(cfg, RoutingMode.PRO_MAX.value, allow_paid_escalation=True)
+    assert cfg.active_mode == RoutingMode.PRO_MAX
+    assert cfg.allow_paid_escalation is True

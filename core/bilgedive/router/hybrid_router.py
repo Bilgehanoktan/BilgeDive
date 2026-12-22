@@ -187,10 +187,10 @@ class HybridModelRouter:
             await self._client.aclose()
 
     def _effective_mode(self, ctx: TaskContext) -> RoutingMode:
-        # Görev özel mod belirtmediyse config modunu kullan; FREE_ONLY en güvenli alt sınırdır
-        if ctx.mode != RoutingMode.FREE_ONLY:
-            return ctx.mode
-        return self.config.active_mode
+        # Görev özel mod belirtmediyse (None) config modunu kullan; belirtildiyse görev moduna aynen uy
+        if ctx.mode is None:
+            return self.config.active_mode
+        return ctx.mode
 
     def _can_use_paid(self, mode: RoutingMode) -> bool:
         if mode == RoutingMode.FREE_ONLY:
@@ -331,8 +331,8 @@ class HybridModelRouter:
                     if idx == len(local_candidates) - 1:
                         break
 
-        # Kademe 1: Ücretsiz Bulut Havuzu
-        if self.config.cloud_free_enabled:
+        # Kademe 1: Ücretsiz Bulut Havuzu (FREE_ONLY modunda hiçbir bulut API'si çağrılmaz)
+        if mode != RoutingMode.FREE_ONLY and self.config.cloud_free_enabled:
             action = await self._try_cloud_pool(
                 self.config.cloud_free_providers,
                 user_payload,
