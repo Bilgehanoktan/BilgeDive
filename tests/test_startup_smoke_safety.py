@@ -393,3 +393,71 @@ def test_router_needs_vision_for_screen_inspection_goal_and_no_prompt_placeholde
     )
     assert router._needs_vision(obs_with_meta, "ekranda hata var mı excelde incele") is True
     assert router._needs_vision(obs_with_meta, "nasılsın") is False
+
+
+def test_excel_inspector_detects_missing_sheet_and_missing_primary_key(tmp_path: Path) -> None:
+    import zipfile
+    from bilgedive.dev_bridge.excel_inspector import inspect_xlsx_file
+
+    xlsx_path = tmp_path / "demo.xlsx"
+    with zipfile.ZipFile(xlsx_path, "w") as z:
+        z.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Matris" sheetId="1" r:id="rId1"/>'
+            '<sheet name="Personel" sheetId="2" r:id="rId2"/></sheets></workbook>',
+        )
+        z.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+            '</Relationships>',
+        )
+        z.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Sicil</t></is></c></row>'
+            '<row r="2"><c r="A2"><f>COUNTIF(\'OlmayanSayfa\'!A2:A10, "X")</f><v>0</v></c></row>'
+            '</sheetData></worksheet>',
+        )
+        z.writestr(
+            "xl/worksheets/sheet2.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Sicil</t></is></c><c r="B1" t="inlineStr"><is><t>Adi Soyadi</t></is></c></row>'
+            '<row r="2"><c r="B2" t="inlineStr"><is><t>MUSA</t></is></c></row>'
+            '</sheetData></worksheet>',
+        )
+
+    rep = inspect_xlsx_file(xlsx_path)
+    assert rep["ok"] is True
+    assert rep["sheet_names"] == ["Matris", "Personel"]
+    types = {m["type"] for m in rep["cross_sheet_mismatches"]}
+    assert "missing_target_sheet" in types
+    assert "missing_primary_key" in types
+
+
+@pytest.mark.asyncio
+async def test_composite_executor_runs_inspect_active_excel(tmp_path: Path) -> None:
+    from bilgedive.core.models import RiskTier
+
+    policy = PolicyEngine(PolicyConfig(tool_tiers={"desktop.inspect_active_excel": RiskTier.READ_ONLY}))
+    executor = CompositeExecutor(workspace=tmp_path, policy=policy, deskdive=None)
+    fake_report = {
+        "ok": True,
+        "workbook_name": "test.xlsx",
+        "sheet_names": ["Özet", "Matris"],
+        "formula_errors": [],
+        "cross_sheet_mismatches": [],
+        "sheets_summary": {"Özet": {"rows": 10, "formulas": 2, "errors": 0}},
+        "cross_references_count": 1,
+    }
+    with patch("bilgedive.core.composite_executor.inspect_active_excel", return_value=fake_report):
+        res = await executor.execute(ProposedAction(tool="desktop.inspect_active_excel", args={}, model_route="test"))
+    assert res["ok"] is True
+    assert res["result"]["workbook_name"] == "test.xlsx"

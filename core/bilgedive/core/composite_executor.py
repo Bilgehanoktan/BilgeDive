@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ from bilgedive.control.deskdive_mcp import DeskDiveMCPExecutor, get_foreground_w
 from bilgedive.core.models import Observation, ProposedAction
 from bilgedive.dev_bridge.agent_delegator import AgentDelegator
 from bilgedive.dev_bridge.dev_tools import DevBridge
+from bilgedive.dev_bridge.excel_inspector import inspect_active_excel
 from bilgedive.dev_bridge.github_bridge import GitHubBridge
 from bilgedive.safety.policy_engine import PolicyEngine
 
@@ -127,6 +129,25 @@ class CompositeExecutor:
             try:
                 items = self.github.list_prs(limit=int(args.get("limit", 10)))
                 return {"ok": True, "result": items, "error": None}
+            except Exception as exc:
+                return {"ok": False, "result": None, "error": str(exc)}
+
+        # Açık Excel çalışma kitabı salt-okunur denetleyicisi
+        if tool == "desktop.inspect_active_excel":
+            try:
+                title = str(args.get("active_window", "")) or get_foreground_window_info()[0]
+                report = await asyncio.to_thread(inspect_active_excel, title)
+                if not report.get("ok"):
+                    return {"ok": False, "result": None, "error": report.get("error")}
+                compact = {
+                    "workbook_name": report["workbook_name"],
+                    "sheet_names": report["sheet_names"],
+                    "formula_errors": report["formula_errors"],
+                    "cross_sheet_mismatches": report["cross_sheet_mismatches"],
+                    "sheets_summary": report["sheets_summary"],
+                    "cross_references_count": report["cross_references_count"],
+                }
+                return {"ok": True, "result": compact, "error": None}
             except Exception as exc:
                 return {"ok": False, "result": None, "error": str(exc)}
 

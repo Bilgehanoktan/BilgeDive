@@ -147,6 +147,7 @@ class HybridOrchestrator:
 
                 # 2.5 Tekrarlayan başarısız veya ilerlemesiz aksiyon devre kesicisi
                 readonly_tools = {
+                    "desktop.inspect_active_excel",
                     "dev.git_status",
                     "dev.read_file",
                     "github.repo_info",
