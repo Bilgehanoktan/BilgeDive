@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -219,7 +220,7 @@ class FloatingCommandPill(QWidget):
         layout.addWidget(self.quit_btn)
         root_layout.addWidget(self.pill)
 
-        # Görev sonucu / canlı hata mesajı gösteren kapatılabilir alt şerit
+        # Görev sonucu / canlı hata mesajı gösteren kapatılabilir ve kaydırılabilir alt şerit
         self.result_bar = QFrame()
         self.result_bar.setObjectName("resultBar")
         self.result_bar.setFixedWidth(790)
@@ -230,7 +231,15 @@ class FloatingCommandPill(QWidget):
         self.result_label = QLabel("")
         self.result_label.setObjectName("resultLabel")
         self.result_label.setWordWrap(True)
-        self.result_label.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.result_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.result_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.result_scroll = QScrollArea()
+        self.result_scroll.setObjectName("resultScroll")
+        self.result_scroll.setWidgetResizable(True)
+        self.result_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.result_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.result_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.result_scroll.setWidget(self.result_label)
         self.close_result_btn = QPushButton("✕")
         self.close_result_btn.setObjectName("closeResultBtn")
         self.close_result_btn.setToolTip("Bildirimi kapat")
@@ -238,7 +247,7 @@ class FloatingCommandPill(QWidget):
         self.close_result_btn.setFixedSize(26, 26)
         self.close_result_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.close_result_btn.clicked.connect(self.hide_message)
-        res_layout.addWidget(self.result_label, stretch=1)
+        res_layout.addWidget(self.result_scroll, stretch=1)
         res_layout.addWidget(self.close_result_btn, alignment=Qt.AlignmentFlag.AlignTop)
         root_layout.addWidget(self.result_bar)
 
@@ -249,7 +258,6 @@ class FloatingCommandPill(QWidget):
             self.status_badge,
             self.model_badge,
             self.result_bar,
-            self.result_label,
         ):
             draggable.installEventFilter(self)
 
@@ -265,7 +273,15 @@ class FloatingCommandPill(QWidget):
                 border: 1px solid rgba(56, 189, 248, 120);
                 border-radius: 12px;
             }
-            #resultLabel { color: #E2E8F0; font-size: 12px; }
+            #resultLabel { color: #E2E8F0; font-size: 12px; background: transparent; }
+            #resultScroll, #resultScroll > QWidget > QWidget { background: transparent; border: none; }
+            #resultScroll QScrollBar:vertical {
+                background: rgba(30, 41, 59, 120); width: 6px; border-radius: 3px;
+            }
+            #resultScroll QScrollBar::handle:vertical {
+                background: rgba(148, 163, 184, 150); border-radius: 3px; min-height: 20px;
+            }
+            #resultScroll QScrollBar::add-line:vertical, #resultScroll QScrollBar::sub-line:vertical { height: 0px; }
             #closeResultBtn {
                 background: rgba(51, 65, 85, 140); color: #CBD5E1; border: none;
                 border-radius: 13px; font-size: 12px; font-weight: 700;
@@ -334,7 +350,16 @@ class FloatingCommandPill(QWidget):
         self.update()
 
     def show_message(self, text: str, is_error: bool = False) -> None:
-        self.result_label.setText(text[:360])
+        self.result_label.setText(text)
+        # Uzun yanıtları kesmeden ([:360] yok) kompakt ile 260px arası otomatik boyutlandır
+        content_width = 720
+        self.result_label.setFixedWidth(content_width)
+        self.result_label.adjustSize()
+        content_h = self.result_label.heightForWidth(content_width)
+        if content_h <= 0:
+            content_h = self.result_label.sizeHint().height()
+        self.result_scroll.setFixedHeight(max(24, min(content_h + 6, 260)))
+        self.result_scroll.verticalScrollBar().setValue(0)
         border = "rgba(239, 68, 68, 180)" if is_error else "rgba(56, 189, 248, 135)"
         self.result_bar.setStyleSheet(
             f"#resultBar {{ background-color: rgba(15, 23, 42, 244); border: 1px solid {border}; border-radius: 12px; }}"

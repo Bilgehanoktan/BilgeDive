@@ -144,6 +144,21 @@ def test_result_bar_close_button_hides_and_shrinks_pill(qapp: QApplication) -> N
     pill.close()
 
 
+def test_result_bar_does_not_truncate_long_messages(qapp: QApplication) -> None:
+    pill = FloatingCommandPill()
+    pill.show()
+    qapp.processEvents()
+
+    long_msg = "\n".join(f"{i}. Madde: Excel satır ve sütun tutarlılık raporu detayı." for i in range(1, 25))
+    assert len(long_msg) > 1000
+    pill.show_message(long_msg, is_error=False)
+    qapp.processEvents()
+
+    assert pill.result_label.text() == long_msg
+    assert pill.result_scroll.height() <= 260
+    pill.close()
+
+
 def test_pill_quit_button_and_drag_handle_move(qapp: QApplication) -> None:
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
