@@ -185,6 +185,7 @@ def read_foreground_uia(hwnd: int | None = None, timeout_sec: float = 3.5) -> Fo
 
     ps_script = f"""
 $ErrorActionPreference = 'SilentlyContinue'
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $out = @{{
     focused_control = ''
@@ -263,6 +264,7 @@ $out | ConvertTo-Json -Compress
             errors="replace",
             timeout=timeout_sec,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         raw = res.stdout.strip()
         if raw:

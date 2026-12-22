@@ -378,6 +378,28 @@ class HybridOrchestrator:
                             break
 
                 if action.is_final:
+                    real_steps = [h for h in ctx.history if not h.tool.startswith("_system.")]
+                    if real_steps and not any(h.ok for h in real_steps):
+                        last_err = next((h.error for h in reversed(real_steps) if h.error), "")
+                        ctx.final_message = action.rationale or last_err or "Görev başarısız oldu."
+                        self._set_state(ctx, AgentState.ABORTED)
+                        self.audit.log_step(
+                            {
+                                "task_id": ctx.task_id,
+                                "step": ctx.step_index,
+                                "route": action.model_route,
+                                "tier_name": action.tier_name,
+                                "event": "TASK_FAILED_NO_SUCCESSFUL_STEP",
+                                "rationale": redact_sensitive(ctx.final_message),
+                                "timings_ms": {
+                                    "observe": observe_ms,
+                                    "plan": plan_ms,
+                                    "total": int((time.perf_counter() - t_step_start) * 1000),
+                                },
+                            }
+                        )
+                        break
+
                     _, evidence = verify_goal_completion(ctx.goal, obs)
                     ctx.final_message = action.rationale or evidence or "Tamamlandı."
                     self._set_state(ctx, AgentState.DONE)

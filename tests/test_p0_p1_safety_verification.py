@@ -295,3 +295,50 @@ def test_router_normalizes_short_launch_app_to_deskdive_desktop_act() -> None:
     assert act.tool == "deskdive.desktop_act"
     assert act.args["update"]["semantic_action"]["intent"] == "launch_app"
     assert act.args["update"]["semantic_action"]["target"] == "calc"
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_aborts_instead_of_done_when_all_tools_failed() -> None:
+    """Tüm gerçek araç adımları başarısız olduysa model is_final=true dönse bile DONE (Tamamlandı) yerine ABORTED olmalı."""
+
+    class FailExec:
+        async def observe(self) -> Observation:
+            return Observation(active_window="Excel", process_name="EXCEL.EXE", hwnd=111)
+
+        async def execute(self, action: ProposedAction) -> dict:
+            return {"ok": False, "result": None, "error": "Açık bir yerel Excel (.xlsx/.xlsm) dosyası bulunamadı."}
+
+    actions = iter(
+        [
+            ProposedAction(tool="desktop.inspect_active_excel", args={}, model_route="t"),
+            ProposedAction(
+                tool="",
+                args={},
+                is_final=True,
+                rationale="Açık bir Excel dosyası bulunamadığı için işlem tamamlanamadı.",
+                model_route="t",
+            ),
+        ]
+    )
+
+    class GiveUpRouter:
+        async def plan_next(self, ctx: TaskContext, obs: Observation) -> ProposedAction:
+            return next(actions)
+
+    audit = MemAudit()
+    policy = PolicyEngine(
+        PolicyConfig(
+            profile=PolicyProfile.CONFIRM_DESTRUCTIVE,
+            tool_tiers={"desktop.inspect_active_excel": RiskTier.READ_ONLY},
+        )
+    )
+    orch = HybridOrchestrator(
+        executor=FailExec(),
+        router=GiveUpRouter(),
+        policy=policy,
+        audit=audit,
+        kill_event=asyncio.Event(),
+    )
+    res = await orch.run_task(TaskContext(task_id="t_fail_done", goal="ekrandaki exceli incele", max_steps=4))
+    assert res.state == AgentState.ABORTED
+    assert any(e.get("event") == "TASK_FAILED_NO_SUCCESSFUL_STEP" for e in audit.events)

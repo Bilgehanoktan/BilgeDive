@@ -119,12 +119,19 @@ class DevBridge:
         if sys.platform != "win32":
             shell_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
 
+        ps_command = command
+        if sys.platform == "win32":
+            ps_command = (
+                "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+                + command
+            )
+
         try:
             proc = await asyncio.create_subprocess_exec(
                 shell_exe,
                 "-NoProfile",
                 "-Command",
-                command,
+                ps_command,
                 cwd=str(self.workspace),
                 env=self._build_subprocess_env(),
                 stdout=asyncio.subprocess.PIPE,

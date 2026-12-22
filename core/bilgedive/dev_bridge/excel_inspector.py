@@ -40,55 +40,135 @@ def _extract_path_from_cmdline(cmdline: str) -> Path | None:
     return None
 
 
+def _find_by_window_title(win_titles: list[str]) -> Path | None:
+    """COM/CommandLine boşsa Excel pencere başlığındaki dosya adını sık kullanılan klasörlerde arar."""
+    names: list[str] = []
+    for title in win_titles:
+        m = re.search(r"([^\\/:*?\"<>|]+\.(?:xlsx|xlsm|xls))", title, flags=re.IGNORECASE)
+        if m:
+            names.append(m.group(1).strip())
+    if not names:
+        return None
+
+    home = Path.home()
+    search_roots = [
+        home / "Downloads",
+        home / "Desktop",
+        home / "Documents",
+        home / "AppData" / "Local" / "Temp" / "MicrosoftEdgeDownloads",
+    ]
+    for name in names:
+        target_norm = _norm_tr(name)
+        for root in search_roots:
+            if not root.is_dir():
+                continue
+            direct = root / name
+            if direct.is_file():
+                return direct
+            try:
+                for p in root.rglob(f"*{Path(name).suffix}"):
+                    if p.is_file() and _norm_tr(p.name) == target_norm:
+                        return p
+            except OSError:
+                continue
+    return None
+
+
 def find_active_excel_path(active_window_title: str = "") -> Path | None:
     """Windows'ta açık Excel sürecinin (veya aktif pencere başlığındaki) çalışma kitabı yolunu bulur."""
     if sys.platform != "win32":
         return None
 
-    ps_script = (
+    # 1. Hızlı ve COM-bağımsız sorgu (Excel hücre düzenleme veya lisans uyarısı modundayken COM takılmaz)
+    ps_fast = (
         "$ErrorActionPreference='SilentlyContinue';"
+        "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);"
         "$procs = Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'EXCEL*' };"
         "foreach ($p in $procs) { Write-Output ('CMD|' + $p.CommandLine) };"
-        "try { "
-        "$xl = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application'); "
-        "if ($xl -and $xl.ActiveWorkbook) { Write-Output ('COM|' + $xl.ActiveWorkbook.FullName) } "
-        "} catch {}"
+        "foreach ($gp in (Get-Process EXCEL -ErrorAction SilentlyContinue)) { "
+        "if ($gp.MainWindowTitle) { Write-Output ('WIN|' + $gp.MainWindowTitle) } }"
     )
+    cmd_paths: list[Path] = []
+    win_titles: list[str] = []
+    if active_window_title:
+        win_titles.append(active_window_title)
+
     try:
         res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_script],
+            ["powershell", "-NoProfile", "-Command", ps_fast],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=5,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        for line in res.stdout.splitlines():
+            if line.startswith("CMD|"):
+                p = _extract_path_from_cmdline(line[4:])
+                if p is not None and p not in cmd_paths:
+                    cmd_paths.append(p)
+            elif line.startswith("WIN|"):
+                wt = line[4:].strip()
+                if wt and wt not in win_titles:
+                    win_titles.append(wt)
     except Exception:
-        return None
+        pass
 
+    if cmd_paths:
+        if active_window_title:
+            title_lower = _norm_tr(active_window_title)
+            for p in cmd_paths:
+                if _norm_tr(p.stem) in title_lower or _norm_tr(p.name) in title_lower:
+                    return p
+        return cmd_paths[0]
+
+    # 2. Pencere başlığından dosya adı eşleşmesi (anında, COM yok)
+    by_title = _find_by_window_title(win_titles)
+    if by_title is not None:
+        return by_title
+
+    # 3. Son çare: kısa zaman aşımılı Excel COM sorgusu
+    ps_com = (
+        "$ErrorActionPreference='SilentlyContinue';"
+        "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);"
+        "try { "
+        "$xl = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application'); "
+        "if ($xl) { "
+        "if ($xl.ActiveWorkbook -and $xl.ActiveWorkbook.FullName) { Write-Output ('COM|' + $xl.ActiveWorkbook.FullName) }; "
+        "foreach ($wb in $xl.Workbooks) { if ($wb.FullName) { Write-Output ('COM|' + $wb.FullName) } } "
+        "} "
+        "} catch {}"
+    )
     com_paths: list[Path] = []
-    cmd_paths: list[Path] = []
-    for line in res.stdout.splitlines():
-        if line.startswith("COM|"):
-            p = Path(line[4:].strip())
-            if p.is_file():
-                com_paths.append(p)
-        elif line.startswith("CMD|"):
-            p = _extract_path_from_cmdline(line[4:])
-            if p is not None:
-                cmd_paths.append(p)
+    try:
+        res_com = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_com],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.5,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        for line in res_com.stdout.splitlines():
+            if line.startswith("COM|"):
+                p = Path(line[4:].strip())
+                if p.is_file() and p not in com_paths:
+                    com_paths.append(p)
+    except Exception:
+        pass
 
-    candidates = com_paths + cmd_paths
-    if not candidates:
+    if not com_paths:
         return None
-
     if active_window_title:
         title_lower = _norm_tr(active_window_title)
-        for p in candidates:
+        for p in com_paths:
             if _norm_tr(p.stem) in title_lower or _norm_tr(p.name) in title_lower:
                 return p
-    return candidates[0]
+    return com_paths[0]
 
 
 def _col_to_index(col: str) -> int:
