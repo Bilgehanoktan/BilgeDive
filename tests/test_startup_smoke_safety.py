@@ -443,6 +443,86 @@ async def test_orchestrator_rejects_premature_step1_final_for_action_goal() -> N
     assert res.final_message is not None and "tamamlanmadı" in res.final_message
 
 
+@pytest.mark.asyncio
+async def test_repeated_failure_stops_even_when_ui_changed_and_args_vary() -> None:
+    import asyncio
+    from bilgedive.core.models import AgentState, RiskTier, TaskContext
+    from bilgedive.core.orchestrator import HybridOrchestrator
+
+    approvals: list[str] = []
+
+    async def fake_approve(action: ProposedAction, decision) -> bool:
+        approvals.append(action.tool)
+        return True
+
+    policy = PolicyEngine(
+        PolicyConfig(tool_tiers={"dev.delegate_agent": RiskTier.HIGH}),
+        approval_handler=fake_approve,
+    )
+
+    class ChangingScreenFailExec:
+        def __init__(self) -> None:
+            self.tick = 0
+
+        async def observe(self) -> Observation:
+            self.tick += 1
+            return Observation(
+                active_window="Test",
+                process_name="code.exe",
+                screenshot_b64=f"FRAME_{self.tick}",
+            )
+
+        async def execute(self, action: ProposedAction) -> dict:
+            return {"ok": False, "result": None, "error": "worker exit 55"}
+
+    class SameArgsRouter:
+        async def plan_next(self, ctx: TaskContext, obs: Observation) -> ProposedAction:
+            return ProposedAction(
+                tool="dev.delegate_agent",
+                args={"worker": "gemini_cli", "prompt": "aynı"},
+                model_route="ollama/test",
+            )
+
+    class VaryingArgsRouter:
+        def __init__(self) -> None:
+            self.n = 0
+
+        async def plan_next(self, ctx: TaskContext, obs: Observation) -> ProposedAction:
+            self.n += 1
+            return ProposedAction(
+                tool="dev.delegate_agent",
+                args={"worker": "gemini_cli", "prompt": f"deneme {self.n}"},
+                model_route="ollama/test",
+            )
+
+    events1: list[dict] = []
+    orch1 = HybridOrchestrator(
+        executor=ChangingScreenFailExec(),
+        router=SameArgsRouter(),
+        policy=policy,
+        audit=type("A", (), {"log_step": lambda self, p: events1.append(p)})(),
+        kill_event=asyncio.Event(),
+    )
+    r1 = await orch1.run_task(TaskContext(task_id="t_ui1", goal="gemini ile kod yaz", max_steps=8))
+    assert r1.state == AgentState.ABORTED
+    assert len(approvals) == 1
+    assert any(e.get("event") == "REPEATED_FAILURE_ABORTED" for e in events1)
+
+    approvals.clear()
+    events2: list[dict] = []
+    orch2 = HybridOrchestrator(
+        executor=ChangingScreenFailExec(),
+        router=VaryingArgsRouter(),
+        policy=policy,
+        audit=type("A", (), {"log_step": lambda self, p: events2.append(p)})(),
+        kill_event=asyncio.Event(),
+    )
+    r2 = await orch2.run_task(TaskContext(task_id="t_ui2", goal="gemini ile kod yaz", max_steps=8))
+    assert r2.state == AgentState.ABORTED
+    assert len(approvals) == 2
+    assert any(e.get("event") == "CONSECUTIVE_TOOL_FAILURE_ABORTED" for e in events2)
+
+
 def test_excel_inspector_detects_missing_sheet_and_missing_primary_key(tmp_path: Path) -> None:
     import zipfile
     from bilgedive.dev_bridge.excel_inspector import inspect_xlsx_file

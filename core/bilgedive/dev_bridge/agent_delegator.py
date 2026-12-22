@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +12,8 @@ from typing import Any
 
 from bilgedive.core.models import Observation, PolicyVerdict, ProposedAction
 from bilgedive.safety.policy_engine import PolicyEngine
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 @dataclass(slots=True)
@@ -84,9 +88,14 @@ class AgentDelegator:
                     return {"ok": False, "error": "APPROVAL_REJECTED"}
 
         cmd = [binary] + [arg.format(prompt=prompt) for arg in spec.args_template]
+        env = dict(os.environ)
+        if worker_name == "gemini_cli":
+            env.setdefault("GEMINI_CLI_TRUST_WORKSPACE", "true")
+
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=str(self.workspace),
+            env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -98,19 +107,28 @@ class AgentDelegator:
                 await asyncio.wait_for(proc.wait(), timeout=3.0)
             except TimeoutError:
                 pass
+            err_msg = f"TIMEOUT: Dış ajan {timeout_sec:.1f}s içinde tamamlanmadı."
             return {
                 "ok": False,
                 "worker": worker_name,
                 "returncode": -3,
                 "stdout": "",
-                "stderr": f"TIMEOUT: Dış ajan {timeout_sec:.1f}s içinde tamamlanmadı.",
+                "stderr": err_msg,
+                "result": None,
+                "error": err_msg,
             }
 
         returncode = proc.returncode if proc.returncode is not None else -1
+        clean_out = _ANSI_RE.sub("", stdout_b.decode("utf-8", errors="replace")).strip()
+        clean_err = _ANSI_RE.sub("", stderr_b.decode("utf-8", errors="replace")).strip()
+        ok = returncode == 0
+        err_text = None if ok else (clean_err[:1000] or clean_out[:500] or f"Dış ajan hata kodu: {returncode}")
         return {
-            "ok": returncode == 0,
+            "ok": ok,
             "worker": worker_name,
             "returncode": returncode,
-            "stdout": stdout_b.decode("utf-8", errors="replace"),
-            "stderr": stderr_b.decode("utf-8", errors="replace"),
+            "stdout": clean_out,
+            "stderr": clean_err,
+            "result": {"worker": worker_name, "returncode": returncode, "stdout": clean_out[:4000]} if ok else None,
+            "error": err_text,
         }

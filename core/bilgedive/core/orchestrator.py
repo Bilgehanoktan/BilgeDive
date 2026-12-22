@@ -286,9 +286,8 @@ class HybridOrchestrator:
                 repeated_failure = next(
                     (
                         rec
-                        for rec in reversed(ctx.history[-3:])
+                        for rec in reversed(ctx.history[-4:])
                         if not rec.ok
-                        and not rec.ui_changed
                         and rec.tool == action.tool
                         and rec.args == action.args
                     ),
@@ -307,6 +306,28 @@ class HybridOrchestrator:
                             "tool": action.tool,
                             "event": "REPEATED_FAILURE_ABORTED",
                             "error": repeated_failure.error,
+                        }
+                    )
+                    break
+
+                # Aynı araç argümanı az değişse bile üst üste 2 kez başarısız olduysa 3. kez onay istemeden durdur
+                real_hist = [h for h in ctx.history if not h.tool.startswith("_system.")]
+                if (
+                    len(real_hist) >= 2
+                    and all((not h.ok and h.tool == action.tool) for h in real_hist[-2:])
+                ):
+                    last_err = real_hist[-1].error or "bilinmeyen hata"
+                    ctx.final_message = (
+                        f"'{action.tool}' üst üste 2 kez başarısız oldu; tekrar onay istenmeden durduruldu. Son hata: {last_err}"
+                    )
+                    self._set_state(ctx, AgentState.ABORTED)
+                    self.audit.log_step(
+                        {
+                            "task_id": ctx.task_id,
+                            "step": ctx.step_index,
+                            "tool": action.tool,
+                            "event": "CONSECUTIVE_TOOL_FAILURE_ABORTED",
+                            "error": last_err,
                         }
                     )
                     break
