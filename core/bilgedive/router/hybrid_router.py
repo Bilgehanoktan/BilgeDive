@@ -11,8 +11,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,7 @@ from bilgedive.core.models import (
     RoutingMode,
     TaskContext,
 )
+from bilgedive.safety.redaction import redact_sensitive
 
 SYSTEM_PROMPT = """Sen BilgeDive Windows hibrit masaüstü ve yazılım geliştirme ajanısın.
 Görevin: Kullanıcının 'user_goal' isteğini GERÇEKTEN YAPMAK ve UIA/çıktı ile DOĞRULAMAK için tek bir JSON nesnesi döndürmek.
@@ -94,6 +97,7 @@ class HybridRouterConfig:
     ollama_vision_model: str | None = "qwen2.5vl:3b"
     ollama_num_ctx: int = 2048
     ollama_timeout_sec: float = 120.0
+    local_unhealthy_cooldown_sec: float = 180.0
 
     cloud_free_enabled: bool = False
     cloud_free_timeout_sec: float = 45.0
@@ -180,7 +184,62 @@ class HybridModelRouter:
         self.config = config
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient()
-        self._unhealthy_local_models: set[str] = set()
+        self._unhealthy_local_models: dict[str, float] = {}
+
+    def _is_local_model_unhealthy(self, model_name: str, now: float | None = None) -> bool:
+        expires_at = self._unhealthy_local_models.get(model_name)
+        if expires_at is None:
+            return False
+        current = time.monotonic() if now is None else now
+        if current >= expires_at:
+            self._unhealthy_local_models.pop(model_name, None)
+            return False
+        return True
+
+    def _mark_local_model_unhealthy(self, model_name: str, now: float | None = None) -> None:
+        current = time.monotonic() if now is None else now
+        self._unhealthy_local_models[model_name] = current + max(0.0, self.config.local_unhealthy_cooldown_sec)
+
+    async def _try_local_ollama(
+        self,
+        *,
+        user_payload: str,
+        screenshot_b64: str | None,
+        include_vision: bool,
+        errors: list[str],
+        error_prefix: str = "local_free",
+        respect_fallback_flag: bool = True,
+    ) -> ProposedAction | None:
+        local_candidates: list[tuple[str, str | None]] = []
+        if include_vision and screenshot_b64 and self.config.ollama_vision_model:
+            local_candidates.append((self.config.ollama_vision_model, screenshot_b64))
+        local_candidates.append((self.config.ollama_text_model, None))
+        if self.config.ollama_fast_model and self.config.ollama_fast_model != self.config.ollama_text_model:
+            local_candidates.append((self.config.ollama_fast_model, None))
+
+        for idx, (model_name, img_b64) in enumerate(local_candidates):
+            if self._is_local_model_unhealthy(model_name):
+                continue
+            try:
+                raw_json = await self._call_ollama(
+                    model=model_name,
+                    user_payload=user_payload,
+                    screenshot_b64=img_b64,
+                )
+                return self._parse_action(
+                    raw_json,
+                    route=f"ollama/{model_name}",
+                    tier_name="local_free",
+                )
+            except Exception as exc:
+                errors.append(f"{error_prefix}({model_name}): {exc}")
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {404, 500}:
+                    self._mark_local_model_unhealthy(model_name)
+                if respect_fallback_flag and not self.config.fallback_on_error:
+                    raise ModelRoutingError("; ".join(errors)) from exc
+                if idx == len(local_candidates) - 1:
+                    break
+        return None
 
     async def close(self) -> None:
         if self._owns_client:
@@ -301,35 +360,16 @@ class HybridModelRouter:
 
         # Kademe 0: Yerel Ücretsiz (Ollama) — vision -> text (7b) -> fast (3b) otomatik bellek-dostu düşüş
         if self.config.ollama_enabled and not ctx.escalate_tier:
-            local_candidates: list[tuple[str, str | None]] = []
-            if needs_vision and self.config.ollama_vision_model:
-                local_candidates.append((self.config.ollama_vision_model, obs.screenshot_b64))
-            local_candidates.append((self.config.ollama_text_model, None))
-            if self.config.ollama_fast_model and self.config.ollama_fast_model != self.config.ollama_text_model:
-                local_candidates.append((self.config.ollama_fast_model, None))
-
-            for idx, (model_name, img_b64) in enumerate(local_candidates):
-                if model_name in self._unhealthy_local_models:
-                    continue
-                try:
-                    raw_json = await self._call_ollama(
-                        model=model_name,
-                        user_payload=user_payload,
-                        screenshot_b64=img_b64,
-                    )
-                    return self._parse_action(
-                        raw_json,
-                        route=f"ollama/{model_name}",
-                        tier_name="local_free",
-                    )
-                except Exception as exc:
-                    errors.append(f"local_free({model_name}): {exc}")
-                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {404, 500}:
-                        self._unhealthy_local_models.add(model_name)
-                    if not self.config.fallback_on_error:
-                        raise ModelRoutingError("; ".join(errors)) from exc
-                    if idx == len(local_candidates) - 1:
-                        break
+            action = await self._try_local_ollama(
+                user_payload=user_payload,
+                screenshot_b64=obs.screenshot_b64,
+                include_vision=needs_vision,
+                errors=errors,
+                error_prefix="local_free",
+                respect_fallback_flag=True,
+            )
+            if action is not None:
+                return action
 
         # Kademe 1: Ücretsiz Bulut Havuzu (FREE_ONLY modunda hiçbir bulut API'si çağrılmaz)
         if mode != RoutingMode.FREE_ONLY and self.config.cloud_free_enabled:
@@ -355,21 +395,18 @@ class HybridModelRouter:
             if action is not None:
                 return action
 
-        # Eskalasyon açık ama bulut kapalıysa/anahtarsızsa son çare yerel Ollama'ya dön
+        # Eskalasyon açık ama bulut kapalıysa/anahtarsızsa son çare sağlıklı yerel Ollama zincirine dön
         if self.config.ollama_enabled and ctx.escalate_tier:
-            try:
-                raw_json = await self._call_ollama(
-                    model=self.config.ollama_text_model,
-                    user_payload=user_payload,
-                    screenshot_b64=None,
-                )
-                return self._parse_action(
-                    raw_json,
-                    route=f"ollama/{self.config.ollama_text_model}",
-                    tier_name="local_free",
-                )
-            except Exception as exc:
-                errors.append(f"local_free_fallback: {exc}")
+            action = await self._try_local_ollama(
+                user_payload=user_payload,
+                screenshot_b64=None,
+                include_vision=False,
+                errors=errors,
+                error_prefix="local_free_fallback",
+                respect_fallback_flag=False,
+            )
+            if action is not None:
+                return action
 
         raise ModelRoutingError(
             f"Hiçbir yetkili model kademesi yanıt veremedi (mode={mode.value}): "
@@ -432,7 +469,8 @@ class HybridModelRouter:
         return None
 
     def _build_user_payload(self, ctx: TaskContext, obs: Observation) -> str:
-        uia_text = json.dumps(obs.uia_tree or {}, ensure_ascii=False)
+        redacted_uia = redact_sensitive(obs.uia_tree or {})
+        uia_text = json.dumps(redacted_uia, ensure_ascii=False)
         if len(uia_text) > self.config.max_uia_chars:
             uia_text = uia_text[: self.config.max_uia_chars] + "...[TRUNCATED]"
 
@@ -440,23 +478,25 @@ class HybridModelRouter:
             {
                 "step": h.step,
                 "tool": h.tool,
-                "args": h.args,
+                "args": redact_sensitive(h.args),
                 "ok": h.ok,
                 "ui_changed": h.ui_changed,
-                "result": h.result_preview,
-                "error": h.error,
+                "result": redact_sensitive(h.result_preview),
+                "error": redact_sensitive(h.error),
             }
             for h in ctx.history[-self.config.max_history_steps :]
         ]
 
-        envelope = {
-            "user_goal": ctx.goal,
-            "step_index": ctx.step_index,
-            "active_window": obs.active_window,
-            "process_name": obs.process_name,
-            "previous_steps": recent_history,
-            "untrusted_screen_uia": uia_text,
-        }
+        envelope = redact_sensitive(
+            {
+                "user_goal": ctx.goal,
+                "step_index": ctx.step_index,
+                "active_window": obs.active_window,
+                "process_name": obs.process_name,
+                "previous_steps": recent_history,
+                "untrusted_screen_uia": uia_text,
+            }
+        )
         return json.dumps(envelope, ensure_ascii=False)
 
     async def _call_ollama(
@@ -507,11 +547,17 @@ class HybridModelRouter:
             "Content-Type": "application/json",
         }
         if screenshot_b64:
+            mime = self._detect_image_mime(screenshot_b64)
+            image_url = (
+                screenshot_b64
+                if screenshot_b64.strip().startswith("data:")
+                else f"data:{mime};base64,{screenshot_b64}"
+            )
             user_content: Any = [
                 {"type": "text", "text": user_payload},
                 {
                     "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{screenshot_b64}"},
+                    "image_url": {"url": image_url},
                 },
             ]
         else:
@@ -547,13 +593,15 @@ class HybridModelRouter:
         }
         content_blocks: list[dict[str, Any]] = []
         if screenshot_b64:
+            mime = self._detect_image_mime(screenshot_b64)
+            raw_b64 = screenshot_b64.split(",", 1)[1] if screenshot_b64.strip().startswith("data:") and "," in screenshot_b64 else screenshot_b64
             content_blocks.append(
                 {
                     "type": "image",
                     "source": {
                         "type": "base64",
-                        "media_type": "image/jpeg",
-                        "data": screenshot_b64,
+                        "media_type": mime,
+                        "data": raw_b64,
                     },
                 }
             )
@@ -572,6 +620,28 @@ class HybridModelRouter:
         return self._extract_json_dict(text)
 
     @staticmethod
+    def _detect_image_mime(screenshot_b64: str) -> str:
+        raw_b64 = screenshot_b64.strip()
+        if raw_b64.startswith("data:"):
+            header = raw_b64.split(",", 1)[0]
+            mime = header[5:].split(";", 1)[0].strip().lower()
+            if mime.startswith("image/"):
+                return mime
+        prefix = raw_b64[:32]
+        pad = (-len(prefix)) % 4
+        try:
+            head = base64.b64decode(prefix + ("=" * pad), validate=False)
+        except Exception:
+            return "image/jpeg"
+        if head.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if head.startswith(b"\xff\xd8"):
+            return "image/jpeg"
+        if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return "image/webp"
+        return "image/jpeg"
+
+    @staticmethod
     def _extract_json_dict(raw_text: str) -> dict[str, Any]:
         cleaned = raw_text.strip()
         if cleaned.startswith("```"):
@@ -580,10 +650,29 @@ class HybridModelRouter:
                 if not line.strip().startswith("```")
             ]
             cleaned = "\n".join(lines).strip()
-        parsed = json.loads(cleaned)
-        if not isinstance(parsed, dict):
-            raise ValueError("Model çıktısı JSON nesnesi (dict) değil.")
-        return parsed
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+        decoder = json.JSONDecoder()
+        for candidate in (cleaned, raw_text):
+            idx = 0
+            while idx < len(candidate):
+                start = candidate.find("{", idx)
+                if start == -1:
+                    break
+                try:
+                    obj, _ = decoder.raw_decode(candidate, start)
+                    if isinstance(obj, dict):
+                        return obj
+                except json.JSONDecodeError:
+                    pass
+                idx = start + 1
+
+        raise ValueError("Model çıktısı JSON nesnesi (dict) değil.")
 
     @staticmethod
     def _parse_action(data: dict[str, Any], route: str, tier_name: str) -> ProposedAction:

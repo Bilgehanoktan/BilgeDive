@@ -310,3 +310,58 @@ async def test_calculator_expression_renews_lease_across_long_expression() -> No
     # "12345+67890=" -> 12 tuş, her adımda lease yenilenmeli
     assert renew_spy.await_count == 12
     assert executor.call_tool.await_count == 12
+
+
+@pytest.mark.asyncio
+async def test_emergency_stop_terminates_hung_rpc_within_two_seconds() -> None:
+    import asyncio
+    import time
+
+    hung_read = asyncio.Event()
+
+    class HungProcess:
+        def __init__(self) -> None:
+            self.returncode = None
+            self.stdin = MagicMock()
+            self.stdin.write = MagicMock()
+            self.stdin.drain = AsyncMock()
+            self.stdout = MagicMock()
+            self.stderr = None
+
+            async def _hang_readline() -> bytes:
+                await hung_read.wait()
+                return b""
+
+            self.stdout.readline = AsyncMock(side_effect=_hang_readline)
+            self.terminate = MagicMock(side_effect=self._mark_terminated)
+            self.kill = MagicMock(side_effect=self._mark_terminated)
+            self.wait = AsyncMock(return_value=0)
+
+        def _mark_terminated(self) -> None:
+            self.returncode = -15
+            hung_read.set()
+
+    proc = HungProcess()
+    executor = DeskDiveMCPExecutor(
+        command=["deskdive", "mcp"],
+        lease_lock=DesktopLeaseLock(),
+        precheck_foreground=False,
+        request_timeout_sec=10.0,
+    )
+    executor._proc = proc  # type: ignore[assignment]
+
+    # Askıda bir RPC isteği _io_lock'ı tutuyor
+    inflight = asyncio.create_task(executor.call_tool("deskdive.desktop_observe", {}))
+    await asyncio.sleep(0.05)
+    assert executor._io_lock.locked()
+
+    t0 = time.monotonic()
+    await executor.emergency_stop_session()
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 2.0
+    assert proc.terminate.called
+    assert executor._proc is None
+
+    with pytest.raises(MCPProtocolError):
+        await inflight

@@ -504,13 +504,42 @@ class DeskDiveMCPExecutor:
                 return None
         return None
 
-    async def emergency_stop_session(self) -> None:
-        await self.lease_lock.force_release()
-        if self._proc is not None and self._proc.returncode is None:
+    async def _force_terminate_process(self) -> None:
+        """Askıda kalan DeskDive alt sürecini kilide takılmadan güvenli biçimde sonlandırır."""
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
             try:
-                await asyncio.wait_for(self.call_tool("deskdive.session_stop", {}), timeout=2.0)
+                await self._stderr_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._stderr_task = None
+        proc = self._proc
+        self._proc = None
+        self.last_envelope = None
+        self.last_observation_id = None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
             except Exception:
                 pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=0.5)
+            except (TimeoutError, Exception):
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    async def emergency_stop_session(self) -> None:
+        await self.lease_lock.force_release()
+        if self._proc is None or self._proc.returncode is not None:
+            return
+        # _io_lock askıda bir readline tarafından tutuluyorsa uzun beklemeden fallback'e geç
+        stop_timeout = 0.35 if self._io_lock.locked() else 1.0
+        try:
+            await asyncio.wait_for(self.call_tool("deskdive.session_stop", {}), timeout=stop_timeout)
+        except Exception:
+            await self._force_terminate_process()
 
     async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         mcp_tool_name = tool_name.removeprefix("deskdive.")
