@@ -22,9 +22,11 @@ from PySide6.QtWidgets import (
 )
 
 from bilgedive.core.models import PolicyDecision, ProposedAction, RiskTier
+from bilgedive.safety.redaction import redact_sensitive
 
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
+MAX_PREVIEW_CHARS = 600
 
 
 class ApprovalCard(QWidget):
@@ -120,7 +122,10 @@ class ApprovalCard(QWidget):
         reason_lbl.setWordWrap(True)
         layout.addWidget(reason_lbl)
 
-        args_pretty = json.dumps(self._action.args, ensure_ascii=False, indent=2)
+        safe_args = redact_sensitive(self._action.args, max_str_len=240)
+        args_pretty = json.dumps(safe_args, ensure_ascii=False, indent=2)
+        if len(args_pretty) > MAX_PREVIEW_CHARS:
+            args_pretty = args_pretty[:MAX_PREVIEW_CHARS] + "\n…"
         preview_box = QLabel(f"Araç: {self._action.tool}\n{args_pretty}")
         preview_box.setObjectName("previewBox")
         preview_box.setWordWrap(True)

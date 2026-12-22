@@ -121,12 +121,19 @@ class CompositeExecutor:
         # Geliştirme araçları (DevBridge)
         if tool == "dev.read_file":
             try:
+                if "path" not in args or not str(args["path"]).strip():
+                    return {"ok": False, "result": None, "error": "Eksik parametre: path"}
                 content = self.dev.read_file(str(args["path"]))
                 return {"ok": True, "result": {"content": content}, "error": None}
             except Exception as exc:
                 return {"ok": False, "result": None, "error": str(exc)}
         if tool == "dev.write_file":
-            return await self.dev.write_file(str(args["path"]), str(args.get("content", "")))
+            if "path" not in args or not str(args["path"]).strip():
+                return {"ok": False, "result": None, "error": "Eksik parametre: path"}
+            try:
+                return await self.dev.write_file(str(args["path"]), str(args.get("content", "")))
+            except Exception as exc:
+                return {"ok": False, "result": None, "error": str(exc)}
         if tool in {"dev.run_command", "dev.run_tests"}:
             res = await self.dev.run_command(str(args.get("command", "")), tool_name=tool)
             return {

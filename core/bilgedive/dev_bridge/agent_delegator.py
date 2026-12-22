@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,7 @@ DEFAULT_WORKERS: dict[str, WorkerSpec] = {
     "codex": WorkerSpec("codex", "codex", ("exec", "{prompt}")),
     "claude_code": WorkerSpec("claude_code", "claude", ("-p", "{prompt}")),
     "gemini_cli": WorkerSpec("gemini_cli", "gemini", ("-p", "{prompt}")),
-    "aider": WorkerSpec("aider", "aider", ("--message", "{prompt}", "--yes-always")),
+    "aider": WorkerSpec("aider", "aider", ("--message", "{prompt}")),
 }
 
 
@@ -70,7 +70,7 @@ class AgentDelegator:
         obs = actor_obs or Observation(active_window="BilgeDive Delegator", process_name="windowsterminal.exe")
         action = ProposedAction(
             tool="dev.delegate_agent",
-            args={"worker": worker_name, "command": spec.command, "prompt_preview": prompt[:160]},
+            args={"worker": worker_name, "command": spec.command, "prompt": prompt},
             model_route="dev_bridge",
         )
         decision = self.policy.evaluate(action, obs)
@@ -81,20 +81,33 @@ class AgentDelegator:
                 return {"ok": False, "error": "APPROVAL_REJECTED"}
 
         cmd = [binary] + [arg.format(prompt=prompt) for arg in spec.args_template]
-        proc = subprocess.run(
-            cmd,
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
             cwd=str(self.workspace),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-            check=False,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
+        except TimeoutError:
+            proc.kill()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except TimeoutError:
+                pass
+            return {
+                "ok": False,
+                "worker": worker_name,
+                "returncode": -3,
+                "stdout": "",
+                "stderr": f"TIMEOUT: Dış ajan {timeout_sec:.1f}s içinde tamamlanmadı.",
+            }
+
+        returncode = proc.returncode if proc.returncode is not None else -1
         return {
-            "ok": proc.returncode == 0,
+            "ok": returncode == 0,
             "worker": worker_name,
-            "returncode": proc.returncode,
-            "stdout": proc.stdout,
-            "stderr": proc.stderr,
+            "returncode": returncode,
+            "stdout": stdout_b.decode("utf-8", errors="replace"),
+            "stderr": stderr_b.decode("utf-8", errors="replace"),
         }

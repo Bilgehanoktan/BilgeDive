@@ -9,9 +9,28 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+SAFE_BASE_ENV_KEYS: tuple[str, ...] = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "LANG",
+    "LC_ALL",
+    "PYTHONIOENCODING",
+    "NODE_ENV",
+)
 
 
 class MCPClientError(RuntimeError):
@@ -35,6 +54,8 @@ class StdioMCPClient:
         self.spec = spec
         self.timeout_sec = timeout_sec
         self._proc: asyncio.subprocess.Process | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=50)
         self._rpc_id = 0
         self._io_lock = asyncio.Lock()
         self.server_info: dict[str, Any] = {}
@@ -43,15 +64,37 @@ class StdioMCPClient:
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.returncode is None
 
-    async def start(self) -> dict[str, Any]:
-        if self.is_running:
-            return self.server_info
-
-        env = os.environ.copy()
+    def _build_subprocess_env(self) -> dict[str, str]:
+        """Alt MCP sürecine yalnızca temel sistem değişkenleri + izinli env_from_local aktarır."""
+        env: dict[str, str] = {}
+        for key in SAFE_BASE_ENV_KEYS:
+            val = os.getenv(key)
+            if val is not None:
+                env[key] = val
         for key in self.spec.env_from_local:
             val = os.getenv(key)
             if val:
                 env[key] = val
+        return env
+
+    async def _drain_stderr(self, stream: Any) -> None:
+        try:
+            while True:
+                line = await stream.readline()
+                if not line:
+                    break
+                if isinstance(line, (bytes, bytearray)):
+                    self._stderr_tail.append(line.decode("utf-8", errors="replace").rstrip())
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+
+    async def start(self) -> dict[str, Any]:
+        if self.is_running:
+            return self.server_info
+
+        env = self._build_subprocess_env()
 
         self._proc = await asyncio.create_subprocess_exec(
             self.spec.command,
@@ -62,6 +105,10 @@ class StdioMCPClient:
             env=env,
             limit=16 * 1024 * 1024,
         )
+        stderr_stream = getattr(self._proc, "stderr", None)
+        if stderr_stream is not None and hasattr(stderr_stream, "readline"):
+            self._stderr_task = asyncio.create_task(self._drain_stderr(stderr_stream))
+
         res = await self._request(
             "initialize",
             {
@@ -89,6 +136,13 @@ class StdioMCPClient:
         return res
 
     async def close(self) -> None:
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
+            try:
+                await self._stderr_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._stderr_task = None
         if self._proc is None:
             return
         if self._proc.returncode is None:

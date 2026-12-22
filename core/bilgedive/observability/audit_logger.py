@@ -1,4 +1,4 @@
-"""Günlük JSONL denetim kaydedicisi (thread-safe, UTF-8)."""
+"""Günlük JSONL denetim kaydedicisi (thread-safe, UTF-8, hassas veri maskelemeli)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from bilgedive.safety.redaction import redact_sensitive
 
 
 class JSONLAuditLogger:
@@ -20,7 +22,8 @@ class JSONLAuditLogger:
 
     def log_step(self, payload: dict[str, Any]) -> None:
         now = datetime.now(timezone.utc)
-        record = {"timestamp": now.isoformat(), **payload}
+        sanitized = redact_sensitive(payload)
+        record = {"timestamp": now.isoformat(), **sanitized}
         line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
         target_file = self._current_file(now)
 

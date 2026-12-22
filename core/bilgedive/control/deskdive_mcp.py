@@ -18,6 +18,7 @@ import json
 import shutil
 import sys
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -113,10 +114,25 @@ class DeskDiveMCPExecutor:
         self.precheck_foreground = precheck_foreground
 
         self._proc: asyncio.subprocess.Process | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=50)
         self._rpc_id = 0
         self._io_lock = asyncio.Lock()
         self.last_envelope: dict[str, Any] | None = None
         self.last_observation_id: int | None = None
+
+    async def _drain_stderr(self, stream: Any) -> None:
+        try:
+            while True:
+                line = await stream.readline()
+                if not line:
+                    break
+                if isinstance(line, (bytes, bytearray)):
+                    self._stderr_tail.append(line.decode("utf-8", errors="replace").rstrip())
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
 
     async def start(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
@@ -129,6 +145,9 @@ class DeskDiveMCPExecutor:
             stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024,  # 16 MB: yüksek çözünürlüklü JPEG JSON-RPC satırları için
         )
+        stderr_stream = getattr(self._proc, "stderr", None)
+        if stderr_stream is not None and hasattr(stderr_stream, "readline"):
+            self._stderr_task = asyncio.create_task(self._drain_stderr(stderr_stream))
 
         await self._send_request(
             "initialize",
@@ -142,6 +161,13 @@ class DeskDiveMCPExecutor:
 
     async def close(self) -> None:
         await self.lease_lock.force_release()
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
+            try:
+                await self._stderr_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._stderr_task = None
         if self._proc is None:
             return
         if self._proc.returncode is None:
@@ -229,7 +255,7 @@ class DeskDiveMCPExecutor:
         await self.lease_lock.force_release()
         if self._proc is not None and self._proc.returncode is None:
             try:
-                await self.call_tool("deskdive.session_stop", {})
+                await asyncio.wait_for(self.call_tool("deskdive.session_stop", {}), timeout=2.0)
             except Exception:
                 pass
 

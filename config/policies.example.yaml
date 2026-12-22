@@ -25,13 +25,11 @@ blocked_window_keywords:
   - "ödeme"
   - "checkout"
 
+# Yalnızca düşük riskli editörler Tier 2 otomatik onayına dahildir (tarayıcı/terminal onay gerektirir)
 trusted_processes_for_tier2:
   - notepad.exe
   - code.exe
   - cursor.exe
-  - msedge.exe
-  - chrome.exe
-  - windowsterminal.exe
 
 # Gerçek DeskDive MCP, GitHub ve Geliştirme araç risk katmanları (0: Salt Okunur .. 3: Yüksek Risk)
 tool_tiers:
@@ -49,12 +47,13 @@ tool_tiers:
   github.list_issues: 0
   github.list_prs: 0
   dev.write_file: 2
-  dev.run_tests: 1
+  dev.run_tests: 2
   github.create_issue: 2
   github.create_pr: 3
   dev.git_push: 3
   dev.run_command: 3
   dev.delete_file: 3
+  dev.delegate_agent: 3
 
 high_risk_keywords:
   - "sil"
