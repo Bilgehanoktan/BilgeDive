@@ -8,11 +8,10 @@ import json
 import sys
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QProgressBar,
@@ -81,19 +80,21 @@ class ApprovalCard(QWidget):
         super().showEvent(event)
         self._apply_win32_no_activate()
 
+    def paintEvent(self, event) -> None:
+        # Windows katmanlı (WA_TranslucentBackground) pencerede geri sayım çiziminde hayalet piksel kalmasın
+        painter = QPainter(self)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        painter.end()
+        super().paintEvent(event)
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
+        root.setContentsMargins(8, 8, 8, 8)
 
         card = QFrame()
         card.setObjectName("approvalCard")
         card.setFixedWidth(400)
-
-        shadow = QGraphicsDropShadowEffect(card)
-        shadow.setBlurRadius(24)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 160))
-        card.setGraphicsEffect(shadow)
 
         layout = QVBoxLayout(card)
         layout.setContentsMargins(16, 14, 16, 14)

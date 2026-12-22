@@ -22,6 +22,10 @@ _PLAIN_REF_RE = re.compile(r"(?<![A-Z0-9_'])([A-Za-z0-9_]+?)!\$?([A-Z]{1,3})\$?(
 _CELL_COL_RE = re.compile(r"^([A-Z]+)(\d+)$")
 
 
+def _norm_tr(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").lower().replace("\u0307", "")
+
+
 def _extract_path_from_cmdline(cmdline: str) -> Path | None:
     if not cmdline:
         return None
@@ -80,9 +84,9 @@ def find_active_excel_path(active_window_title: str = "") -> Path | None:
         return None
 
     if active_window_title:
-        title_lower = active_window_title.lower()
+        title_lower = _norm_tr(active_window_title)
         for p in candidates:
-            if p.stem.lower() in title_lower or p.name.lower() in title_lower:
+            if _norm_tr(p.stem) in title_lower or _norm_tr(p.name) in title_lower:
                 return p
     return candidates[0]
 
@@ -303,7 +307,7 @@ def inspect_xlsx_file(path: str | Path) -> dict[str, Any]:
                     continue
                 col_a = sinfo["_col_cells"].get("A", {})
                 col_b = sinfo["_col_cells"].get("B", {})
-                hdr_a = col_a.get(1, "").strip().lower()
+                hdr_a = _norm_tr(col_a.get(1, "").strip())
                 if "sicil" in hdr_a and sinfo["max_row_num"] >= 2:
                     empty_rows = [
                         {"row": rn, "name": col_b.get(rn, "")}

@@ -284,5 +284,8 @@ class PolicyEngine:
             f"  Neden : {decision.reason}\n"
             f"Onaylıyor musun? (e/H): "
         )
-        answer = await asyncio.to_thread(input, prompt)
+        try:
+            answer = await asyncio.to_thread(input, prompt)
+        except (EOFError, RuntimeError, OSError):
+            return False
         return answer.strip().lower() in {"e", "evet", "y", "yes"}

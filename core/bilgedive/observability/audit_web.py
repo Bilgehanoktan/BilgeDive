@@ -135,6 +135,10 @@ loadDates().then(loadLogs);
 """
 
 
+def _norm_tr(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").lower().replace("\u0307", "")
+
+
 def _read_jsonl_files(log_dir: Path, date_filter: str | None = None) -> list[dict[str, Any]]:
     if not log_dir.exists():
         return []
@@ -199,7 +203,7 @@ def create_audit_app(log_dir: str | Path = "logs") -> FastAPI:
     ) -> dict[str, Any]:
         rows = _read_jsonl_files(base_dir, date_filter=date)
         filtered: list[dict[str, Any]] = []
-        q_lower = q.lower() if q else None
+        q_lower = _norm_tr(q) if q else None
         task_lower = task_id.lower() if task_id else None
 
         for row in rows:
@@ -210,7 +214,7 @@ def create_audit_app(log_dir: str | Path = "logs") -> FastAPI:
                 continue
             if task_lower and task_lower not in str(row.get("task_id", "")).lower():
                 continue
-            if q_lower and q_lower not in json.dumps(row, ensure_ascii=False).lower():
+            if q_lower and q_lower not in _norm_tr(json.dumps(row, ensure_ascii=False)):
                 continue
             filtered.append(row)
 
