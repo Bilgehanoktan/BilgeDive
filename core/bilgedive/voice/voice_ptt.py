@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
+import logging
 import os
 import sys
 import threading
@@ -15,11 +16,14 @@ from typing import Any
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
+logger = logging.getLogger(__name__)
+
 VK_CONTROL = 0x11
 VK_MENU = 0x12
 VK_SPACE = 0x20
 
 _CUDA_DLL_HANDLES: list[Any] = []
+_REGISTERED_CUDA_DLL_DIRS: set[str] = set()
 _CUDA_ERROR_MARKERS = ("cublas", "cudnn", "cudart", "cuda", ".dll", "cannot be loaded", "out of memory")
 
 
@@ -48,21 +52,28 @@ def _register_windows_cuda_dll_dirs() -> list[str]:
 
     added: list[str] = []
     current_path = os.environ.get("PATH", "")
-    path_parts = [p.lower() for p in current_path.split(os.pathsep) if p]
+    path_parts = {os.path.normcase(os.path.normpath(p)) for p in current_path.split(os.pathsep) if p}
+    path_changed = False
     for directory in candidates:
         if not directory.is_dir():
             continue
         dir_str = str(directory)
+        norm_key = os.path.normcase(os.path.normpath(dir_str))
+        if norm_key in _REGISTERED_CUDA_DLL_DIRS:
+            continue
+        _REGISTERED_CUDA_DLL_DIRS.add(norm_key)
         try:
             if hasattr(os, "add_dll_directory"):
                 _CUDA_DLL_HANDLES.append(os.add_dll_directory(dir_str))
         except OSError:
             pass
-        if dir_str.lower() not in path_parts:
+        if norm_key not in path_parts:
             current_path = dir_str + os.pathsep + current_path if current_path else dir_str
-            path_parts.append(dir_str.lower())
+            path_parts.add(norm_key)
+            path_changed = True
         added.append(dir_str)
-    os.environ["PATH"] = current_path
+    if path_changed:
+        os.environ["PATH"] = current_path
     return added
 
 
@@ -139,8 +150,11 @@ class VoicePushToTalkController(QObject):
         self._audio_lock = threading.Lock()
         self._chunks: list[np.ndarray] = []
         self._is_recording = False
-        self._is_transcribing = False
+        self._is_transcribing = threading.Event()
         self._record_started_at = 0.0
+        self._last_status_log_at = 0.0
+        self._suppressed_status_count = 0
+        self._status_log_interval_sec = 5.0
 
         self._whisper_model: Any = None
         self._active_device: str | None = None
@@ -176,7 +190,7 @@ class VoicePushToTalkController(QObject):
         was_pressed = False
         while not self._stop_event.is_set():
             pressed = self._is_ptt_pressed() or self._ui_pressed.is_set()
-            if pressed and not was_pressed and not self._is_transcribing:
+            if pressed and not was_pressed and not self._is_transcribing.is_set():
                 self._start_recording()
             elif self._is_recording:
                 elapsed = time.monotonic() - self._record_started_at
@@ -187,6 +201,17 @@ class VoicePushToTalkController(QObject):
 
     def _audio_callback(self, indata: np.ndarray, _frames: int, _time_info: Any, status: Any) -> None:
         if status:
+            now = time.monotonic()
+            if now - self._last_status_log_at >= self._status_log_interval_sec:
+                suppressed = self._suppressed_status_count
+                self._suppressed_status_count = 0
+                self._last_status_log_at = now
+                if suppressed:
+                    logger.warning("Ses akışı durum uyarısı: %s (+%d bastırıldı)", status, suppressed)
+                else:
+                    logger.warning("Ses akışı durum uyarısı: %s", status)
+            else:
+                self._suppressed_status_count += 1
             return
         with self._audio_lock:
             if self._is_recording:
@@ -254,7 +279,7 @@ class VoicePushToTalkController(QObject):
             audio.fill(0.0)
             return
 
-        self._is_transcribing = True
+        self._is_transcribing.set()
         self.transcribing_changed.emit(True)
         threading.Thread(
             target=self._process_audio_worker,
@@ -358,5 +383,5 @@ class VoicePushToTalkController(QObject):
             audio.fill(0.0)
             if speech_audio is not None:
                 speech_audio.fill(0.0)
-            self._is_transcribing = False
+            self._is_transcribing.clear()
             self.transcribing_changed.emit(False)

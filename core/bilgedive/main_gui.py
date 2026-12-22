@@ -102,6 +102,26 @@ class StartupReadiness:
         return " | ".join(parts) if parts else None
 
 
+def resolve_initial_model_route(router_cfg: HybridRouterConfig) -> str:
+    """Aktif router yapılandırmasından başlangıç model rozeti rotasını belirler."""
+    if (
+        router_cfg.active_mode == RoutingMode.PRO_MAX
+        and router_cfg.cloud_paid_enabled
+        and router_cfg.cloud_paid_providers
+    ):
+        spec = router_cfg.cloud_paid_providers[0]
+        return f"{spec.name}/{spec.plan_model}"
+    if router_cfg.ollama_enabled and router_cfg.ollama_text_model:
+        return f"ollama/{router_cfg.ollama_text_model}"
+    if router_cfg.cloud_free_enabled and router_cfg.cloud_free_providers:
+        spec = router_cfg.cloud_free_providers[0]
+        return f"{spec.name}/{spec.plan_model}"
+    if router_cfg.cloud_paid_enabled and router_cfg.cloud_paid_providers:
+        spec = router_cfg.cloud_paid_providers[0]
+        return f"{spec.name}/{spec.plan_model}"
+    return f"ollama/{router_cfg.ollama_text_model}"
+
+
 def apply_routing_mode(
     router_cfg: HybridRouterConfig,
     mode_str: str,
@@ -273,7 +293,7 @@ async def run_gui_app(
     )
 
     audit_port = _pick_available_port(args.audit_port)
-    pill = FloatingCommandPill()
+    pill = FloatingCommandPill(initial_model_route=resolve_initial_model_route(router_cfg))
     pill.set_routing_mode(router_cfg.active_mode)
     tray = AgentSystemTray(
         pill=pill,
@@ -351,6 +371,8 @@ async def run_gui_app(
             pill.set_state(AgentState.ABORTED)
             pill.show_message(f"Hata: {exc}", is_error=True)
             audit.log_step({"task_id": ctx.task_id, "event": "UNHANDLED_ERROR", "error": str(exc)})
+        finally:
+            tray.set_idle_icon()
 
     def on_goal_submitted(goal: str, source: str = "text") -> None:
         nonlocal active_task
@@ -418,8 +440,7 @@ async def run_gui_app(
         voice.voice_error.connect(lambda msg: run_on_ui(_on_voice_error, msg))
         pill.mic_btn.pressed.connect(lambda: voice.set_ui_pressed(True))
         pill.mic_btn.released.connect(lambda: voice.set_ui_pressed(False))
-        pill.mic_btn.setEnabled(True)
-        voice.start()
+        # voice.start() kill_switch.start() başarılı olduktan sonra başlatılır
 
     def on_privacy_changed(enabled: bool) -> None:
         policy.global_privacy_mode = enabled
@@ -446,7 +467,7 @@ async def run_gui_app(
     kill_switch = WindowsKillSwitch(
         loop=loop,
         kill_event=kill_event,
-        on_trigger=lambda: loop.call_soon_threadsafe(lambda: trigger_stop("global_hotkey")),
+        on_trigger=lambda: trigger_stop("global_hotkey"),
     )
     try:
         kill_switch.start()
@@ -455,6 +476,10 @@ async def run_gui_app(
         readiness.kill_switch_ready = False
         readiness.kill_switch_error = str(exc)
         audit.log_step({"event": "KILL_SWITCH_REGISTER_FAILED", "error": str(exc)})
+
+    if voice is not None and not readiness.blocks_execution() and not policy.global_privacy_mode:
+        pill.mic_btn.setEnabled(True)
+        voice.start()
 
     try:
         await executor.start()

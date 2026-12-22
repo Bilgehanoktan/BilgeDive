@@ -234,3 +234,336 @@ def test_apply_routing_mode_preserves_allow_paid_escalation_false() -> None:
     apply_routing_mode(cfg, RoutingMode.PRO_MAX.value, allow_paid_escalation=True)
     assert cfg.active_mode == RoutingMode.PRO_MAX
     assert cfg.allow_paid_escalation is True
+
+
+def test_result_label_selection_and_scrollbar_do_not_drag_pill(qapp: QApplication) -> None:
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    pill = FloatingCommandPill()
+    pill.show()
+    pill.move(100, 100)
+    long_msg = "\n".join(f"Satır {i}: Seçilebilir uzun çıktı metni." for i in range(1, 30))
+    pill.show_message(long_msg, is_error=False)
+    qapp.processEvents()
+
+    start_pos = pill.pos()
+
+    # result_label üzerinde etkileşimli alt öğe olarak tanınmalı ve sürükleme pencereyi taşımamalı
+    label_global = pill.result_label.mapToGlobal(pill.result_label.rect().center())
+    assert pill._is_interactive_child(label_global) is True
+
+    center = pill.result_label.rect().center()
+    QTest.mousePress(pill.result_label, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+    QTest.mouseMove(pill.result_label, center + QPoint(50, 20))
+    QTest.mouseRelease(pill.result_label, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center + QPoint(50, 20))
+    qapp.processEvents()
+    assert pill.pos() == start_pos
+
+    # QScrollBar üzerinde de etkileşimli alt öğe olarak tanınmalı
+    vbar = pill.result_scroll.verticalScrollBar()
+    if vbar.isVisible():
+        vbar_global = vbar.mapToGlobal(vbar.rect().center())
+        assert pill._is_interactive_child(vbar_global) is True
+
+    pill.close()
+
+
+def test_clamp_to_screen_keeps_second_monitor_and_initial_model_badge(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from PySide6.QtCore import QRect
+    from bilgedive.main_gui import resolve_initial_model_route
+    from bilgedive.router.hybrid_router import CloudProviderSpec, HybridRouterConfig
+
+    cfg_local = HybridRouterConfig(ollama_text_model="qwen2.5-coder:3b")
+    initial_route = resolve_initial_model_route(cfg_local)
+    assert initial_route == "ollama/qwen2.5-coder:3b"
+
+    cfg_pro = HybridRouterConfig(
+        active_mode=RoutingMode.PRO_MAX,
+        cloud_paid_enabled=True,
+        cloud_paid_providers=[
+            CloudProviderSpec(
+                name="anthropic_paid",
+                tier="cloud_paid",
+                base_url="",
+                api_key_env="ANTHROPIC_API_KEY",
+                plan_model="claude-sonnet-4-6",
+                provider_type="anthropic",
+            )
+        ],
+    )
+    assert resolve_initial_model_route(cfg_pro) == "anthropic_paid/claude-sonnet-4-6"
+
+    pill = FloatingCommandPill(initial_model_route=initial_route)
+    assert "qwen2.5-coder:3b" in pill.model_badge.text()
+
+    # İkinci monitör (1920..3840) simülasyonu: _clamp_to_screen birincil ekrana (0..1920) zıplatmamalı
+    second_screen = SimpleNamespace(availableGeometry=lambda: QRect(1920, 0, 1920, 1040))
+    monkeypatch.setattr(pill, "screen", lambda: second_screen)
+    pill.resize(800, 70)
+    pill.move(3500, 1020)  # İkinci ekranın sağ/alt sınırını biraz aşsın
+    pill._clamp_to_screen()
+
+    assert pill.x() >= 1920
+    assert pill.x() + pill.width() <= 1920 + 1920
+    assert pill.y() >= 0
+    assert pill.y() + pill.height() <= 1040
+    pill.close()
+
+
+def test_cuda_dll_registration_deduplicates_path_and_handles(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import bilgedive.voice.voice_ptt as voice_mod
+
+    cuda_bin = tmp_path / "cuda" / "bin"
+    cuda_bin.mkdir(parents=True)
+
+    monkeypatch.setattr(voice_mod.sys, "platform", "win32")
+    monkeypatch.setenv("CUDA_PATH", str(tmp_path / "cuda"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "empty_local"))
+    monkeypatch.setenv("PATH", "C:\\Windows\\System32")
+    monkeypatch.setattr(voice_mod, "_REGISTERED_CUDA_DLL_DIRS", set())
+    monkeypatch.setattr(voice_mod, "_CUDA_DLL_HANDLES", [])
+    monkeypatch.setattr(voice_mod.importlib.util, "find_spec", lambda _name: None)
+
+    add_calls: list[str] = []
+    monkeypatch.setattr(voice_mod.os, "add_dll_directory", lambda p: add_calls.append(p) or object(), raising=False)
+
+    first = voice_mod._register_windows_cuda_dll_dirs()
+    path_after_first = os.environ["PATH"]
+    second = voice_mod._register_windows_cuda_dll_dirs()
+    path_after_second = os.environ["PATH"]
+
+    assert first == [str(cuda_bin)]
+    assert second == []
+    assert add_calls == [str(cuda_bin)]
+    assert path_after_second == path_after_first
+    assert path_after_second.lower().count(str(cuda_bin).lower()) == 1
+
+
+def test_voice_is_transcribing_event_and_rate_limited_status_log(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import logging
+    import threading
+    import bilgedive.voice.voice_ptt as voice_mod
+
+    ctrl = voice_mod.VoicePushToTalkController()
+    assert isinstance(ctrl._is_transcribing, threading.Event)
+    assert not ctrl._is_transcribing.is_set()
+
+    fake_now = 100.0
+    monkeypatch.setattr(voice_mod.time, "monotonic", lambda: fake_now)
+    indata = np.zeros((16, 1), dtype=np.float32)
+
+    with caplog.at_level(logging.WARNING, logger="bilgedive.voice.voice_ptt"):
+        ctrl._audio_callback(indata, 16, None, "input overflow")
+        fake_now += 1.0
+        ctrl._audio_callback(indata, 16, None, "input overflow")
+        fake_now += 1.0
+        ctrl._audio_callback(indata, 16, None, "input overflow")
+        # 5 sn dolmadan yalnızca 1 kez loglanmalı
+        assert len(caplog.records) == 1
+
+        fake_now += 5.0
+        ctrl._audio_callback(indata, 16, None, "input overflow")
+        assert len(caplog.records) == 2
+        assert "+2 bastırıldı" in caplog.records[-1].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_kill_switch_wraps_on_trigger_with_call_soon_threadsafe() -> None:
+    import asyncio
+    from bilgedive.observability.kill_switch import WindowsKillSwitch
+
+    loop = asyncio.get_running_loop()
+    kill_event = asyncio.Event()
+    triggered: list[bool] = []
+    scheduled_callbacks: list[object] = []
+
+    orig_call_soon = loop.call_soon_threadsafe
+
+    def spy_call_soon(cb, *args):
+        scheduled_callbacks.append(cb)
+        return orig_call_soon(cb, *args)
+
+    loop.call_soon_threadsafe = spy_call_soon  # type: ignore[method-assign]
+    try:
+        ks = WindowsKillSwitch(
+            loop=loop,
+            kill_event=kill_event,
+            on_trigger=lambda: triggered.append(True),
+        )
+        ks._dispatch_trigger()
+        await asyncio.sleep(0.02)
+    finally:
+        loop.call_soon_threadsafe = orig_call_soon  # type: ignore[method-assign]
+
+    assert kill_event.is_set()
+    assert triggered == [True]
+    assert len(scheduled_callbacks) == 2
+
+
+def test_system_tray_set_idle_icon_resets_after_stop(qapp: QApplication, tmp_path: Path) -> None:
+    from bilgedive.ui.system_tray import AgentSystemTray
+
+    pill = FloatingCommandPill()
+    tray = AgentSystemTray(pill=pill, log_dir=tmp_path)
+    tray._on_stop_clicked()
+    tray.set_idle_icon()
+    assert tray.tray.toolTip() == "BilgeDive — Hazır"
+    tray.hide()
+    pill.close()
+
+
+@pytest.mark.asyncio
+async def test_run_gui_app_voice_waits_for_kill_switch_and_resets_tray_on_goal_error(
+    qapp: QApplication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import argparse
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    import bilgedive.main_gui as main_gui_mod
+    import bilgedive.voice.voice_ptt as voice_mod
+
+    # 1. Kill switch başarısız olursa voice.start() hiç çağrılmamalı
+    start_order: list[str] = []
+
+    class FakeVoice:
+        def __init__(self, **_kw) -> None:
+            self.transcript_ready = MagicMock()
+            self.listening_changed = MagicMock()
+            self.transcribing_changed = MagicMock()
+            self.voice_error = MagicMock()
+
+        def start(self) -> None:
+            start_order.append("voice.start")
+
+        def stop(self) -> None:
+            start_order.append("voice.stop")
+
+        def set_ui_pressed(self, _v: bool) -> None:
+            pass
+
+    class FailingKillSwitch:
+        def __init__(self, **_kw) -> None:
+            self.is_active = False
+
+        def start(self) -> None:
+            start_order.append("kill_switch.start")
+            raise RuntimeError("hotkey conflict")
+
+        def stop(self) -> None:
+            pass
+
+    class FakeExecutor:
+        def __init__(self, **_kw) -> None:
+            self.deskdive = None
+            self.is_deskdive_ready = False
+            self.deskdive_error = None
+
+        async def start(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(voice_mod, "VoicePushToTalkController", FakeVoice)
+    monkeypatch.setattr(main_gui_mod, "WindowsKillSwitch", FailingKillSwitch)
+    monkeypatch.setattr(main_gui_mod, "CompositeExecutor", FakeExecutor)
+
+    # config dosyaları için workspace'i hazırla
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "policies.example.yaml").write_text("profile: balanced\n", encoding="utf-8")
+    (tmp_path / "config" / "models.example.yaml").write_text("active_mode: free_only\n", encoding="utf-8")
+
+    args = argparse.Namespace(
+        workspace=tmp_path,
+        deskdive_cmd=None,
+        log_dir=tmp_path / "logs",
+        enable_voice=True,
+        whisper_model="small",
+        audit_port=18765,
+        no_audit_web=True,
+        max_steps=5,
+    )
+
+    async def _quit_soon() -> None:
+        await asyncio.sleep(0.05)
+        qapp.aboutToQuit.emit()
+
+    quitter = asyncio.create_task(_quit_soon())
+    await main_gui_mod.run_gui_app(qapp, args)
+    await quitter
+
+    assert "kill_switch.start" in start_order
+    assert "voice.start" not in start_order
+
+    # 2. Görev hata fırlatsa bile tray.set_idle_icon() finally bloğunda çağrılmalı
+    tray_events: list[str] = []
+
+    class OKKillSwitch:
+        def __init__(self, **_kw) -> None:
+            self.is_active = True
+
+        def start(self) -> None:
+            start_order.append("ok_kill_switch.start")
+
+        def stop(self) -> None:
+            pass
+
+    class SpyTray:
+        def __init__(self, **_kw) -> None:
+            self.settings_requested = MagicMock()
+            self.stop_requested = MagicMock()
+            self.quit_requested = MagicMock()
+            self.privacy_mode_changed = MagicMock()
+
+        def set_active_icon(self) -> None:
+            tray_events.append("active")
+
+        def set_idle_icon(self) -> None:
+            tray_events.append("idle")
+
+        def hide(self) -> None:
+            pass
+
+    class ExplodingOrchestrator(main_gui_mod.GUIAwareOrchestrator):
+        async def run_task(self, ctx):
+            raise RuntimeError("boom")
+
+    created_pills: list[FloatingCommandPill] = []
+    orig_pill = main_gui_mod.FloatingCommandPill
+
+    def _capture_pill(*p_args, **p_kwargs):
+        p = orig_pill(*p_args, **p_kwargs)
+        created_pills.append(p)
+        return p
+
+    monkeypatch.setattr(main_gui_mod, "WindowsKillSwitch", OKKillSwitch)
+    monkeypatch.setattr(main_gui_mod, "AgentSystemTray", SpyTray)
+    monkeypatch.setattr(main_gui_mod, "GUIAwareOrchestrator", ExplodingOrchestrator)
+    monkeypatch.setattr(main_gui_mod, "FloatingCommandPill", _capture_pill)
+
+    async def _trigger_goal_and_quit() -> None:
+        await asyncio.sleep(0.05)
+        created_pills[-1].goal_submitted.emit("hata veren görev")
+        await asyncio.sleep(0.08)
+        qapp.aboutToQuit.emit()
+
+    start_order.clear()
+    driver = asyncio.create_task(_trigger_goal_and_quit())
+    await main_gui_mod.run_gui_app(qapp, args)
+    await driver
+
+    assert start_order.index("ok_kill_switch.start") < start_order.index("voice.start")
+    assert tray_events == ["active", "idle"]

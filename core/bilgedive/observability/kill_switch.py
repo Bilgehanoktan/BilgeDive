@@ -24,8 +24,8 @@ class WindowsKillSwitch:
 
     def __init__(
         self,
-        loop: asyncio.AbstractEventLoop,
-        kill_event: asyncio.Event,
+        loop: asyncio.AbstractEventLoop | None = None,
+        kill_event: asyncio.Event | None = None,
         modifiers: int = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
         vk_code: int = VK_K,
         hotkey_id: int = 1,
@@ -81,6 +81,18 @@ class WindowsKillSwitch:
         self._win_thread_id = None
         self._registered = False
 
+    def _dispatch_trigger(self) -> None:
+        if self.loop is not None and not self.loop.is_closed():
+            if self.kill_event is not None:
+                self.loop.call_soon_threadsafe(self.kill_event.set)
+            if self.on_trigger is not None:
+                self.loop.call_soon_threadsafe(self.on_trigger)
+        else:
+            if self.kill_event is not None:
+                self.kill_event.set()
+            if self.on_trigger is not None:
+                self.on_trigger()
+
     def _run_message_loop(self) -> None:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         kernel32 = ctypes.windll.kernel32
@@ -99,9 +111,7 @@ class WindowsKillSwitch:
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == WM_HOTKEY and msg.wParam == self.hotkey_id:
-                    self.loop.call_soon_threadsafe(self.kill_event.set)
-                    if self.on_trigger is not None:
-                        self.on_trigger()
+                    self._dispatch_trigger()
         finally:
             self._registered = False
             user32.UnregisterHotKey(None, self.hotkey_id)

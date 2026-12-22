@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QScrollBar,
     QVBoxLayout,
     QWidget,
 )
@@ -70,7 +71,11 @@ class FloatingCommandPill(QWidget):
     stop_requested = Signal()
     quit_requested = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        initial_model_route: str = "ollama/qwen2.5-coder:7b",
+    ) -> None:
         super().__init__(parent)
         self._drag_offset: QPoint | None = None
         self._pulse_on = True
@@ -86,7 +91,7 @@ class FloatingCommandPill(QWidget):
         self._pulse_timer.timeout.connect(self._toggle_pulse)
 
         self.set_state(AgentState.IDLE)
-        self.set_model_route("ollama/qwen2.5-coder:7b")
+        self.set_model_route(initial_model_route)
 
     def _setup_window_flags(self) -> None:
         # WindowDoesNotAcceptFocus KULLANILMAZ; açılışta odak çalmamak için
@@ -328,7 +333,7 @@ class FloatingCommandPill(QWidget):
         )
 
     def _clamp_to_screen(self) -> None:
-        screen = QApplication.primaryScreen()
+        screen = self.screen() or QApplication.primaryScreen()
         if not screen:
             return
         geo = screen.availableGeometry()
@@ -489,7 +494,11 @@ class FloatingCommandPill(QWidget):
         local_pt = self.mapFromGlobal(global_pt)
         child = self.childAt(local_pt)
         while child is not None and child is not self:
-            if isinstance(child, (QPushButton, QComboBox, QLineEdit)):
+            if isinstance(child, (QPushButton, QComboBox, QLineEdit, QScrollBar, QScrollArea)):
+                return True
+            if isinstance(child, QLabel) and bool(
+                child.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
+            ):
                 return True
             child = child.parentWidget()
         return False

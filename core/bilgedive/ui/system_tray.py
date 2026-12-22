@@ -130,6 +130,12 @@ class AgentSystemTray(QObject):
     def set_active_icon(self) -> None:
         if not self._privacy_enabled:
             self.tray.setIcon(self._icon_active)
+            self.tray.setToolTip("BilgeDive — Çalışıyor")
+
+    def set_idle_icon(self) -> None:
+        if not self._privacy_enabled:
+            self.tray.setIcon(self._icon_active)
+            self.tray.setToolTip("BilgeDive — Hazır")
 
     def _open_log_dir(self) -> None:
         self.log_dir.mkdir(parents=True, exist_ok=True)

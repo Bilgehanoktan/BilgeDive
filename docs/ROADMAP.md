@@ -1,6 +1,6 @@
 # BilgeDive — Detaylı Genel Plan ve Canlı İlerleme Takibi
 
-> **Genel İlerleme:** **27 / 27 görev doğrulandı (%100)** — Tüm fazlar, P0 odak/hedef güvenliği + gerçek UIA sonuç doğrulama kapısı, P1 aşama süre/maskelenmiş günlük + UWP gerçek uygulama kapsamlı onayı, tıklama öncesi görünür yumuşak fare imleci kaydırma ve canlı tekrar testleri doğrulandı (**74/74 `pytest` PASS**).  
+> **Genel İlerleme:** **27 / 27 görev doğrulandı (%100)** — Tüm fazlar, P0 odak/hedef güvenliği + gerçek UIA sonuç doğrulama kapısı, P1 aşama süre/maskelenmiş günlük + UWP gerçek uygulama kapsamlı onayı, tıklama öncesi görünür yumuşak fare imleci kaydırma, 11 maddelik P0–P2 güvenlik/router/UI sertleştirme paketi ve canlı tekrar testleri doğrulandı (**93/93 `pytest` PASS**).  
 > **Canlı Kabul Notu:** Otomatik testler (`54/54` offscreen), canlı `doctor`/`smoke`, canlı `RegisterHotKey` çakışma engeli ve canlı `qwen2.5vl:3b` görsel çıkarım doğrulandı; etkileşimli masaüstü kabul senaryoları (Not Defteri 3/3, canlı mikrofon, onay kartı ve gizlilik kalkanı canlı denemeleri) izole kullanıcı oturumunda yürütülmelidir.
 
 ---
@@ -52,4 +52,4 @@
 - [x] **4.2** `dev_bridge/agent_delegator.py`: dış CLI kodlama ajanları (`codex`, `claude`, `gemini`, `aider`) keşfi ve onaylı görev delegasyonu
 - [x] **4.3** Kademe 1 Ücretsiz Bulut adaptörleri (`Gemini Free`, `OpenRouter :free`, `Groq`) + yerel `.env` ayar penceresi
 - [x] **4.4** Kademe 2 Ücretli sağlayıcı (native `Anthropic` + `OpenAI` + `Gemini Pro`) adaptörleri ve arayüzden anlık mod geçişi
-- [x] **4.5** Çift-tık başlatıcılar (`BilgeDive.bat`, `BilgeDive-Sesli.bat`, `scripts/start_bilgedive.ps1` otomatik Ollama başlatma ve mutex kilidi dahil), P0/P1 güvenlik-doğrulama çekirdeği, yumuşak fare kaydırma ve **74/74 `pytest` PASS**
+- [x] **4.5** Çift-tık başlatıcılar (`BilgeDive.bat`, `BilgeDive-Sesli.bat`, `scripts/start_bilgedive.ps1` otomatik Ollama başlatma ve mutex kilidi dahil), P0/P1 güvenlik-doğrulama çekirdeği, yumuşak fare kaydırma, 11 maddelik P0–P2 sertleştirme paketi ve **93/93 `pytest` PASS**
