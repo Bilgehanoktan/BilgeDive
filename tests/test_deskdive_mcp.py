@@ -159,3 +159,60 @@ async def test_resume_session_sends_session_resume_tool_call() -> None:
         assert res == {"state": "running"}
         assert fake_proc.written[-1]["params"]["name"] == "session_resume"
     await executor.close()
+
+
+def test_cursor_glide_waypoints_and_target_extraction() -> None:
+    from bilgedive.control.deskdive_mcp import (
+        _extract_pointer_target_point,
+        compute_glide_waypoints,
+    )
+
+    pts = compute_glide_waypoints(100, 100, 700, 400, steps=16)
+    assert len(pts) == 16
+    assert pts[-1] == (700, 400)
+    assert pts[0] != (100, 100)
+    assert compute_glide_waypoints(50, 50, 51, 51) == [(51, 51)]
+
+    assert _extract_pointer_target_point(
+        {"action": {"click": {"target": {"point": {"x": 0.25, "y": 0.75}}, "button": "left", "count": 1}}}
+    ) == (0.25, 0.75)
+    assert _extract_pointer_target_point({"action": {"move": {"target": {"point": {"x": 0.5, "y": 0.5}}}}}) == (0.5, 0.5)
+    assert _extract_pointer_target_point({"action": {"drag": {"from": {"point": {"x": 0.1, "y": 0.2}}, "to": {"point": {"x": 0.8, "y": 0.9}}}}}) == (0.1, 0.2)
+    assert _extract_pointer_target_point({"action": {"text": "merhaba"}}) is None
+
+
+@pytest.mark.asyncio
+async def test_execute_glides_cursor_before_click_when_animate_cursor_enabled() -> None:
+    fake_proc = FakeStdioProcess(
+        responses=[
+            {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05"}},
+            {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": json.dumps({"ok": True})}]}},
+        ]
+    )
+    executor = DeskDiveMCPExecutor(
+        command=["deskdive", "mcp"],
+        lease_lock=DesktopLeaseLock(),
+        precheck_foreground=False,
+        animate_cursor=True,
+    )
+    glided: list[tuple[float, float]] = []
+
+    async def fake_glide(nx: float, ny: float, **_kw) -> bool:
+        glided.append((nx, ny))
+        return True
+
+    with (
+        patch("asyncio.create_subprocess_exec", AsyncMock(return_value=fake_proc)),
+        patch("bilgedive.control.deskdive_mcp.smooth_glide_cursor_normalized", side_effect=fake_glide),
+    ):
+        await executor.start()
+        res = await executor.execute(
+            ProposedAction(
+                tool="deskdive.desktop_act",
+                args={"action": {"click": {"target": {"point": {"x": 0.6, "y": 0.4}}, "button": "left", "count": 1}}},
+                model_route="ollama/test",
+            )
+        )
+    assert res["ok"] is True
+    assert glided == [(0.6, 0.4)]
+    await executor.close()

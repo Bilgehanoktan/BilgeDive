@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+from ctypes import wintypes
 import json
+import math
 import shutil
 import sys
 import uuid
@@ -160,6 +162,104 @@ def normalize_desktop_act_args(raw_args: dict[str, Any]) -> dict[str, Any]:
     return args
 
 
+def compute_glide_waypoints(
+    start_x: int,
+    start_y: int,
+    end_x: int,
+    end_y: int,
+    steps: int = 18,
+) -> list[tuple[int, int]]:
+    """Doğal smoothstep + hafif yay eğrisi ile ara imleç koordinatları üretir."""
+    steps = max(2, steps)
+    dx = end_x - start_x
+    dy = end_y - start_y
+    dist = math.hypot(dx, dy)
+    if dist < 4.0:
+        return [(end_x, end_y)]
+
+    # Uzun hareketlerde hafif doğal yay (maksimum 24px sapma)
+    arc = min(24.0, dist * 0.06)
+    nx = -dy / dist
+    ny = dx / dist
+
+    points: list[tuple[int, int]] = []
+    for i in range(1, steps + 1):
+        t = i / steps
+        ease = t * t * (3.0 - 2.0 * t)
+        bend = math.sin(math.pi * t) * arc
+        px = round(start_x + dx * ease + nx * bend)
+        py = round(start_y + dy * ease + ny * bend)
+        points.append((px, py))
+    points[-1] = (end_x, end_y)
+    return points
+
+
+def _extract_pointer_target_point(args: dict[str, Any]) -> tuple[float, float] | None:
+    """DeskDive desktop_act argümanlarından normalize [0..1] fare hedef koordinatını çıkarır."""
+    act = args.get("action")
+    if not isinstance(act, dict):
+        return None
+    for key in ("click", "move", "scroll"):
+        sub = act.get(key)
+        if isinstance(sub, dict):
+            tgt = sub.get("target")
+            if isinstance(tgt, dict) and isinstance(tgt.get("point"), dict):
+                pt = tgt["point"]
+                if "x" in pt and "y" in pt:
+                    return float(pt["x"]), float(pt["y"])
+    drag = act.get("drag")
+    if isinstance(drag, dict):
+        frm = drag.get("from")
+        if isinstance(frm, dict) and isinstance(frm.get("point"), dict):
+            pt = frm["point"]
+            if "x" in pt and "y" in pt:
+                return float(pt["x"]), float(pt["y"])
+    return None
+
+
+async def smooth_glide_cursor_normalized(
+    norm_x: float,
+    norm_y: float,
+    duration_sec: float = 0.28,
+    steps: int = 18,
+) -> bool:
+    """Windows'ta fare imlecini hedef [0..1] noktasına yumuşak ve görünür biçimde kaydırır."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        screen_w = int(user32.GetSystemMetrics(0))
+        screen_h = int(user32.GetSystemMetrics(1))
+        if screen_w <= 0 or screen_h <= 0:
+            return False
+
+        clamped_x = max(0.0, min(1.0, float(norm_x)))
+        clamped_y = max(0.0, min(1.0, float(norm_y)))
+        target_x = int(round(clamped_x * (screen_w - 1)))
+        target_y = int(round(clamped_y * (screen_h - 1)))
+
+        pt = wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(pt)):
+            return False
+
+        waypoints = compute_glide_waypoints(int(pt.x), int(pt.y), target_x, target_y, steps=steps)
+        step_delay = max(0.008, duration_sec / max(1, len(waypoints)))
+        expected_x, expected_y = int(pt.x), int(pt.y)
+
+        for wx, wy in waypoints:
+            cur = wintypes.POINT()
+            if user32.GetCursorPos(ctypes.byref(cur)):
+                # Kullanıcı fiziksel fareyi alıp saptırdıysa kaydırmayı hemen bırak
+                if math.hypot(int(cur.x) - expected_x, int(cur.y) - expected_y) > 45.0:
+                    return False
+            user32.SetCursorPos(wx, wy)
+            expected_x, expected_y = wx, wy
+            await asyncio.sleep(step_delay)
+        return True
+    except Exception:
+        return False
+
+
 class MCPProtocolError(RuntimeError):
     """MCP JSON-RPC 2.0 iletişim veya araç hatası."""
 
@@ -175,6 +275,7 @@ class DeskDiveMCPExecutor:
         request_timeout_sec: float = 15.0,
         max_size: tuple[int, int] | None = (800, 450),
         precheck_foreground: bool = True,
+        animate_cursor: bool | None = None,
     ) -> None:
         if command is None:
             binary = resolve_deskdive_binary() or "deskdive"
@@ -185,6 +286,7 @@ class DeskDiveMCPExecutor:
         self.request_timeout_sec = request_timeout_sec
         self.max_size = max_size
         self.precheck_foreground = precheck_foreground
+        self.animate_cursor = precheck_foreground if animate_cursor is None else animate_cursor
 
         self._proc: asyncio.subprocess.Process | None = None
         self._stderr_task: asyncio.Task[None] | None = None
@@ -358,6 +460,10 @@ class DeskDiveMCPExecutor:
 
         async with self.lease_lock.hold(holder_id=holder_id, wait_timeout_sec=2.0):
             try:
+                if mcp_name == "desktop_act" and self.animate_cursor:
+                    pt = _extract_pointer_target_point(args)
+                    if pt is not None:
+                        await smooth_glide_cursor_normalized(pt[0], pt[1])
                 result = await self.call_tool(action.tool, args)
                 return {"ok": True, "result": result, "error": None}
             except Exception as exc:
