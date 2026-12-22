@@ -37,14 +37,17 @@ trusted_processes_for_tier2:
 
 # Gerçek DeskDive MCP, GitHub ve Geliştirme araç risk katmanları (0: Salt Okunur .. 3: Yüksek Risk)
 tool_tiers:
-  # DeskDive MCP & Masaüstü Okuma araçları
+  # DeskDive MCP & Masaüstü Okuma/Kontrol araçları
   desktop.inspect_active_excel: 0
   desktop.describe_screen: 0
+  desktop.inspect_foreground_ui: 0
   deskdive.desktop_observe: 0
   deskdive.session_status: 0
   deskdive.overlay_annotate: 1
   deskdive.session_resume: 1
   deskdive.session_stop: 1
+  desktop.open_folder: 2
+  desktop.open_blank_notepad: 2
   deskdive.desktop_act: 2
   # Geliştirme & GitHub araçları
   dev.read_file: 0

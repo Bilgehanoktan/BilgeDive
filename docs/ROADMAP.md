@@ -1,6 +1,6 @@
 # BilgeDive — Detaylı Genel Plan ve Canlı İlerleme Takibi
 
-> **Genel İlerleme:** **27 / 27 görev doğrulandı (%100)** — Tüm fazlar, açılış güvenlik kapısı, `smoke` hata çıkış kodu, taslak koruması, `ui_changed`-bağımsız başarısızlık devre kesicisi, sahte 1. adım `DONE` engeli, `qwen2.5-coder:7b` ana planlayıcı + `desktop.describe_screen` + `desktop.inspect_active_excel` ve DeskDive `--headless` canlı masaüstü + kod yazma doğrulandı (**66/66 `pytest` PASS**).  
+> **Genel İlerleme:** **27 / 27 görev doğrulandı (%100)** — Tüm fazlar, P0 odak/hedef güvenliği + gerçek UIA sonuç doğrulama kapısı, P1 aşama süre/maskelenmiş günlük + UWP gerçek uygulama kapsamlı onayı ve canlı tekrar testleri (Hesap Makinesi `9.386`, 2 Not Defteri 3/3 Türkçe metin, Gezgin `İndirilenler`) doğrulandı (**72/72 `pytest` PASS**).  
 > **Canlı Kabul Notu:** Otomatik testler (`54/54` offscreen), canlı `doctor`/`smoke`, canlı `RegisterHotKey` çakışma engeli ve canlı `qwen2.5vl:3b` görsel çıkarım doğrulandı; etkileşimli masaüstü kabul senaryoları (Not Defteri 3/3, canlı mikrofon, onay kartı ve gizlilik kalkanı canlı denemeleri) izole kullanıcı oturumunda yürütülmelidir.
 
 ---
@@ -52,4 +52,4 @@
 - [x] **4.2** `dev_bridge/agent_delegator.py`: dış CLI kodlama ajanları (`codex`, `claude`, `gemini`, `aider`) keşfi ve onaylı görev delegasyonu
 - [x] **4.3** Kademe 1 Ücretsiz Bulut adaptörleri (`Gemini Free`, `OpenRouter :free`, `Groq`) + yerel `.env` ayar penceresi
 - [x] **4.4** Kademe 2 Ücretli sağlayıcı (native `Anthropic` + `OpenAI` + `Gemini Pro`) adaptörleri ve arayüzden anlık mod geçişi
-- [x] **4.5** Çift-tık başlatıcılar (`BilgeDive.bat`, `BilgeDive-Sesli.bat`, `scripts/start_bilgedive.ps1` otomatik Ollama başlatma ve mutex kilidi dahil), açılış güvenlik kapısı, onay profili seçici ve **66/66 `pytest` PASS**
+- [x] **4.5** Çift-tık başlatıcılar (`BilgeDive.bat`, `BilgeDive-Sesli.bat`, `scripts/start_bilgedive.ps1` otomatik Ollama başlatma ve mutex kilidi dahil), P0/P1 güvenlik-doğrulama çekirdeği ve **72/72 `pytest` PASS**

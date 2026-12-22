@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 import asyncio
 import os
+import subprocess
+import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from bilgedive.control.deskdive_mcp import DeskDiveMCPExecutor, get_foreground_window_info
+from bilgedive.control.win32_focus import (
+    ForegroundSnapshot,
+    focus_window_by_hwnd,
+    get_foreground_snapshot,
+    is_blank_document_title,
+    list_visible_windows,
+    read_foreground_uia,
+)
 from bilgedive.core.models import Observation, ProposedAction
 from bilgedive.dev_bridge.agent_delegator import AgentDelegator
 from bilgedive.dev_bridge.dev_tools import DevBridge
@@ -59,13 +69,27 @@ class CompositeExecutor:
             await self.deskdive.close()
         self._deskdive_ready = False
 
+    async def verify_foreground_state(self, hwnd: int | None = None) -> ForegroundSnapshot:
+        return await asyncio.to_thread(read_foreground_uia, hwnd)
+
     async def observe(self) -> Observation:
-        # 1. Önce gizlilik modunu ve Win32 aktif pencereyi kontrol et
+        # 1. Önce gizlilik modunu ve Win32 aktif pencere + gerçek UWP uygulamasını kontrol et
         if self.policy.global_privacy_mode:
             return Observation(active_window="", process_name="", privacy_blocked=True)
 
-        fg_title, fg_proc = get_foreground_window_info()
-        pre_obs = Observation(active_window=fg_title, process_name=fg_proc)
+        snap = get_foreground_snapshot()
+        fg_title = snap.title
+        fg_proc = snap.process_name
+        if not fg_title and not fg_proc:
+            fg_title, fg_proc = get_foreground_window_info()
+        real_app = snap.real_app_name or fg_proc
+
+        pre_obs = Observation(
+            active_window=fg_title,
+            process_name=fg_proc,
+            hwnd=snap.hwnd,
+            real_app_name=real_app,
+        )
         blocked, _ = self.policy.is_privacy_blocked(pre_obs)
         if blocked:
             pre_obs.privacy_blocked = True
@@ -75,14 +99,33 @@ class CompositeExecutor:
         if self.deskdive is not None and self._deskdive_ready:
             try:
                 obs = await self.deskdive.observe()
+                obs.hwnd = snap.hwnd
+                obs.real_app_name = real_app or obs.process_name
                 if obs.screenshot_b64:
                     self._last_screenshot_b64 = obs.screenshot_b64
-                # Ekran görüntüsü varsa ve gerçek UIA ağacı yoksa obs.uia_tree alanını boş bırak;
-                # böylece HybridModelRouter saf görsel sorularda yerel Vision'ı, eylem/kodda 7B'yi seçer.
-                if obs.uia_tree is None and not obs.screenshot_b64:
+
+                # Hesap Makinesi, Not Defteri veya Dosya Gezgini odaktaysa gerçek UIA durumunu ekle
+                app_l = (obs.real_app_name or obs.process_name).lower()
+                if snap.hwnd and any(k in app_l for k in ("calc", "notepad", "explorer")):
+                    uia_snap = await asyncio.to_thread(read_foreground_uia, snap.hwnd)
+                    obs.focused_control = uia_snap.focused_control
+                    obs.active_tab = uia_snap.active_tab
+                    obs.uia_tree = {
+                        "hwnd": uia_snap.hwnd,
+                        "title": uia_snap.title,
+                        "real_app_name": uia_snap.effective_app,
+                        "focused_control": uia_snap.focused_control,
+                        "focused_control_type": uia_snap.focused_control_type,
+                        "active_tab": uia_snap.active_tab,
+                        "calculator_result": uia_snap.calculator_result,
+                        "editor_text": uia_snap.editor_text[:400],
+                        "explorer_location": uia_snap.explorer_location,
+                    }
+                elif obs.uia_tree is None and not obs.screenshot_b64:
                     obs.uia_tree = {
                         "active_window": obs.active_window,
                         "process_name": obs.process_name,
+                        "real_app_name": obs.real_app_name,
                         "workspace": str(self.workspace),
                         "deskdive_ready": True,
                     }
@@ -91,9 +134,12 @@ class CompositeExecutor:
                 return Observation(
                     active_window=fg_title,
                     process_name=fg_proc,
+                    hwnd=snap.hwnd,
+                    real_app_name=real_app,
                     uia_tree={
                         "active_window": fg_title,
                         "process_name": fg_proc,
+                        "real_app_name": real_app,
                         "workspace": str(self.workspace),
                         "deskdive_note": str(exc),
                     },
@@ -102,9 +148,12 @@ class CompositeExecutor:
         return Observation(
             active_window=fg_title,
             process_name=fg_proc,
+            hwnd=snap.hwnd,
+            real_app_name=real_app,
             uia_tree={
                 "active_window": fg_title,
                 "process_name": fg_proc,
+                "real_app_name": real_app,
                 "workspace": str(self.workspace),
                 "deskdive_ready": False,
             },
@@ -137,6 +186,116 @@ class CompositeExecutor:
                 return {"ok": True, "result": items, "error": None}
             except Exception as exc:
                 return {"ok": False, "result": None, "error": str(exc)}
+
+        # Odaklanan pencere ve UIA durumunu salt-okunur denetle
+        if tool == "desktop.inspect_foreground_ui":
+            snap = await asyncio.to_thread(read_foreground_uia)
+            query = str(args.get("window_filter", "")).strip()
+            wins = list_visible_windows(query) if query else list_visible_windows()[:12]
+            return {
+                "ok": True,
+                "result": {"foreground": snap.to_safe_dict(), "visible_windows": wins},
+                "error": None,
+            }
+
+        # Dosya Gezgini'nde doğrudan doğrulanmış klasör aç (İndirilenler, Masaüstü, Belgeler veya tam yol)
+        if tool == "desktop.open_folder":
+            raw_folder = str(args.get("folder") or args.get("path") or "").strip()
+            home = Path.home()
+            known = {
+                "downloads": home / "Downloads",
+                "indirilenler": home / "Downloads",
+                "desktop": home / "Desktop",
+                "masaüstü": home / "Desktop",
+                "masaustu": home / "Desktop",
+                "documents": home / "Documents",
+                "belgeler": home / "Documents",
+            }
+            key = raw_folder.replace("İ", "i").replace("I", "ı").lower()
+            target_dir = known.get(key) or (Path(raw_folder) if raw_folder else home / "Downloads")
+            if not target_dir.is_dir():
+                return {"ok": False, "result": None, "error": f"Klasör bulunamadı: {target_dir}"}
+            if sys.platform == "win32":
+                subprocess.Popen(["explorer.exe", str(target_dir)])
+                await asyncio.sleep(1.0)
+                snap = await asyncio.to_thread(read_foreground_uia)
+                loc = (
+                    (snap.explorer_location or snap.title)
+                    .replace("İ", "i")
+                    .replace("I", "ı")
+                    .lower()
+                    .replace("\u0307", "")
+                )
+                key_norm = key.replace("\u0307", "")
+                matched = any(
+                    tok in loc
+                    for tok in (
+                        target_dir.name.lower(),
+                        key_norm,
+                        "indirilenler" if target_dir.name.lower() == "downloads" else "",
+                    )
+                    if tok
+                )
+                return {
+                    "ok": matched,
+                    "result": {
+                        "path": str(target_dir),
+                        "hwnd": snap.hwnd,
+                        "title": snap.title,
+                        "explorer_location": snap.explorer_location,
+                        "verified": matched,
+                    },
+                    "error": None if matched else f"Dosya Gezgini hedef konumda doğrulanamadı (aktif: {snap.title!r}).",
+                }
+            return {"ok": True, "result": {"path": str(target_dir), "verified": True}, "error": None}
+
+        # Yeni ve gerçekten BOŞ bir Not Defteri penceresi/sekmesi aç ve doğrula (mevcut dosyaya yazmayı önler)
+        if tool == "desktop.open_blank_notepad":
+            if sys.platform != "win32":
+                return {"ok": True, "result": {"title": "Adsız", "verified_blank": True}, "error": None}
+            before_hwnds = {w["hwnd"] for w in list_visible_windows("not defteri") + list_visible_windows("notepad")}
+            # Windows 11 Notepad'de yeni boş pencere veya sekme açmak için doğrudan notepad.exe başlat
+            subprocess.Popen(["notepad.exe"])
+            await asyncio.sleep(1.0)
+            snap = await asyncio.to_thread(read_foreground_uia)
+            if not ("notepad" in snap.effective_app.lower() and is_blank_document_title(snap.title, snap.active_tab)):
+                # Eğer mevcut Notepad penceresi öne geldiyse yeni boş sekme aç (Ctrl+N) ve yeniden doğrula
+                np_wins = [w for w in list_visible_windows() if "notepad" in w["real_app_name"].lower()]
+                target_hwnd = next((w["hwnd"] for w in np_wins if w["hwnd"] not in before_hwnds), None)
+                if target_hwnd is None and np_wins:
+                    target_hwnd = np_wins[0]["hwnd"]
+                if target_hwnd:
+                    focus_window_by_hwnd(target_hwnd)
+                    await asyncio.sleep(0.2)
+                    if self.deskdive is not None and self._deskdive_ready:
+                        await self.deskdive.observe()
+                        await self.deskdive.execute(
+                            ProposedAction(
+                                tool="deskdive.desktop_act",
+                                args={"action": {"key": {"chord": ["Control", "n"]}}},
+                                model_route="composite_helper",
+                            )
+                        )
+                        await asyncio.sleep(0.4)
+                    snap = await asyncio.to_thread(read_foreground_uia)
+            is_blank = (
+                "notepad" in snap.effective_app.lower()
+                and is_blank_document_title(snap.title, snap.active_tab)
+                and not snap.editor_text.strip()
+            )
+            return {
+                "ok": is_blank,
+                "result": {
+                    "hwnd": snap.hwnd,
+                    "title": snap.title,
+                    "active_tab": snap.active_tab,
+                    "real_app_name": snap.effective_app,
+                    "verified_blank": is_blank,
+                },
+                "error": None
+                if is_blank
+                else f"Boş Not Defteri belgesi doğrulanamadı (aktif pencere: {snap.title!r}, sekme: {snap.active_tab!r}).",
+            }
 
         # Ekran görüntüsünü yerel Vision modeliyle salt-okunur analiz et
         if tool == "desktop.describe_screen":

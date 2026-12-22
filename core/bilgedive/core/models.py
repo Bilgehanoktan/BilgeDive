@@ -54,6 +54,10 @@ class Observation:
     uia_tree: dict[str, Any] | None = None
     screenshot_b64: str | None = None
     privacy_blocked: bool = False
+    hwnd: int = 0
+    real_app_name: str = ""
+    focused_control: str = ""
+    active_tab: str = ""
 
 
 @dataclass(slots=True)
@@ -76,6 +80,10 @@ class StepRecord:
     ui_changed: bool | None = None
     result_preview: str | None = None
     error: str | None = None
+    timings_ms: dict[str, int] | None = None
+    target_hwnd: int = 0
+    target_app: str = ""
+    verified_evidence: str | None = None
 
 
 @dataclass(slots=True)

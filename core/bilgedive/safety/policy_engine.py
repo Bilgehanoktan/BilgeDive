@@ -204,18 +204,26 @@ class PolicyEngine:
                     reason="autonomous profili: Tier 2 işlem otomatik onaylandı.",
                     approval_ttl_sec=self.config.approval_ttl_sec,
                 )
-            proc = obs.process_name.strip().lower()
-            if proc in self.config.trusted_processes_for_tier2:
+            host_proc = obs.process_name.strip().lower()
+            real_app = (obs.real_app_name or obs.process_name).strip().lower()
+            # ApplicationFrameHost.exe çatı süreci asla topyekûn güvenilir sayılmaz; yalnız gerçek uygulama kontrol edilir
+            if real_app and real_app != "applicationframehost.exe" and real_app in self.config.trusted_processes_for_tier2:
                 return PolicyDecision(
                     tier=RiskTier.MEDIUM,
                     verdict=PolicyVerdict.ALLOW,
-                    reason=f"Güvenilir süreç ({obs.process_name}) içinde Tier 2 işlem.",
+                    reason=f"Güvenilir uygulama ({obs.real_app_name or obs.process_name}) içinde Tier 2 işlem.",
                     approval_ttl_sec=self.config.approval_ttl_sec,
                 )
+            app_label = (
+                f"{obs.real_app_name} ({obs.process_name})"
+                if obs.real_app_name and obs.real_app_name.lower() != host_proc
+                else (obs.real_app_name or obs.process_name or "bilinmeyen süreç")
+            )
+            win_label = f" | Pencere: {obs.active_window[:80]}" if obs.active_window else ""
             return PolicyDecision(
                 tier=RiskTier.MEDIUM,
                 verdict=PolicyVerdict.REQUIRE_APPROVAL,
-                reason=f"Güvenilir listede olmayan süreçte ({obs.process_name}) Tier 2 işlem.",
+                reason=f"Hedef onay gerekli — Uygulama: {app_label}{win_label}",
                 approval_ttl_sec=self.config.approval_ttl_sec,
             )
 

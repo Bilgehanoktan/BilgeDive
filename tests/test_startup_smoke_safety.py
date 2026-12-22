@@ -362,6 +362,8 @@ def test_policy_engine_catches_v042_key_chord_high_risk_hotkey() -> None:
 
 @pytest.mark.asyncio
 async def test_composite_executor_leaves_uia_tree_none_when_screenshot_present(tmp_path: Path) -> None:
+    from bilgedive.control.win32_focus import ForegroundSnapshot
+
     fake_deskdive = MagicMock()
     fake_deskdive.start = AsyncMock()
     fake_deskdive.observe = AsyncMock(
@@ -375,7 +377,9 @@ async def test_composite_executor_leaves_uia_tree_none_when_screenshot_present(t
     policy = PolicyEngine(PolicyConfig())
     executor = CompositeExecutor(workspace=tmp_path, policy=policy, deskdive=fake_deskdive)
     await executor.start()
-    obs = await executor.observe()
+    fake_fg = ForegroundSnapshot(hwnd=123, title="Excel - test.xlsx", process_name="EXCEL.EXE", real_app_name="EXCEL.EXE")
+    with patch("bilgedive.core.composite_executor.get_foreground_snapshot", return_value=fake_fg):
+        obs = await executor.observe()
     assert obs.screenshot_b64 == "JPEG_DATA"
     assert obs.uia_tree is None
 

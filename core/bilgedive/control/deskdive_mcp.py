@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from bilgedive.control.lease_lock import DesktopLeaseLock
+from bilgedive.control.win32_focus import get_foreground_snapshot
 from bilgedive.core.models import Observation, ProposedAction
 from bilgedive.safety.policy_engine import PolicyEngine
 
@@ -306,12 +307,52 @@ class DeskDiveMCPExecutor:
         obs.screenshot_b64 = str(shot) if shot else None
         return obs
 
+    async def _execute_calculator_expression(self, expr: str) -> dict[str, Any]:
+        """UWP CalculatorApp.exe Unicode metin enjeksiyonunu yoksaydığı için fiziksel tuş dizisi gönderir."""
+        cleaned = (
+            expr.replace("×", "*")
+            .replace("x", "*")
+            .replace("X", "*")
+            .replace("÷", "/")
+            .replace(",", ".")
+            .replace(" ", "")
+            .strip()
+        )
+        allowed = set("0123456789+-*/.=()%")
+        keys = [ch for ch in cleaned if ch in allowed]
+        if not keys:
+            return {"ok": False, "result": None, "error": f"Geçerli hesap ifadesi bulunamadı: {expr!r}"}
+        if any(op in keys for op in "+-*/") and keys[-1] != "=":
+            keys.append("=")
+
+        last_res: dict[str, Any] = {}
+        for ch in keys:
+            # Her tuş öncesi taze envelope al
+            await self.observe()
+            step_args: dict[str, Any] = {"action": {"key": {"chord": [ch]}}}
+            if self.last_envelope:
+                step_args["envelope"] = self.last_envelope
+            last_res = await self.call_tool("deskdive.desktop_act", step_args)
+        return {"ok": True, "result": {"sent_keys": keys, "last": last_res}, "error": None}
+
     async def execute(self, action: ProposedAction) -> dict[str, Any]:
         holder_id = f"exec-{uuid.uuid4().hex[:8]}"
         args = dict(action.args)
         mcp_name = action.tool.removeprefix("deskdive.")
         if mcp_name == "desktop_act":
             args = normalize_desktop_act_args(args)
+            fg = get_foreground_snapshot() if self.precheck_foreground else None
+            is_calc = bool(fg and "calc" in fg.effective_app.lower())
+            if is_calc and isinstance(args.get("action"), dict):
+                act = args["action"]
+                if isinstance(act.get("text"), str) and act["text"].strip():
+                    async with self.lease_lock.hold(holder_id=holder_id, wait_timeout_sec=2.0):
+                        try:
+                            return await self._execute_calculator_expression(act["text"])
+                        except Exception as exc:
+                            return {"ok": False, "result": None, "error": str(exc)}
+                if isinstance(act.get("key"), dict) and act["key"].get("chord") == ["Return"]:
+                    act["key"] = {"chord": ["="]}
         if mcp_name in {"desktop_act", "overlay_annotate"} and "envelope" not in args and self.last_envelope:
             args["envelope"] = self.last_envelope
 
