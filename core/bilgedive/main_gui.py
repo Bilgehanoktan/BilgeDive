@@ -245,7 +245,7 @@ async def run_gui_app(
         deskdive_cmd = shlex.split(args.deskdive_cmd, posix=(sys.platform != "win32"))
     else:
         binary = resolve_deskdive_binary(workspace) or "deskdive"
-        deskdive_cmd = [binary, "mcp"]
+        deskdive_cmd = [binary, "mcp", "--headless"]
 
     deskdive_exec = DeskDiveMCPExecutor(
         command=deskdive_cmd,

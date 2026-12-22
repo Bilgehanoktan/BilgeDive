@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from bilgedive.control.deskdive_mcp import DeskDiveMCPExecutor, get_foreground_window_info
 from bilgedive.core.models import Observation, ProposedAction
@@ -35,6 +38,7 @@ class CompositeExecutor:
         self.delegator = AgentDelegator(workspace=self.workspace, policy=policy)
         self._deskdive_ready = False
         self.deskdive_error: str | None = None
+        self._last_screenshot_b64: str | None = None
 
     @property
     def is_deskdive_ready(self) -> bool:
@@ -71,8 +75,10 @@ class CompositeExecutor:
         if self.deskdive is not None and self._deskdive_ready:
             try:
                 obs = await self.deskdive.observe()
+                if obs.screenshot_b64:
+                    self._last_screenshot_b64 = obs.screenshot_b64
                 # Ekran görüntüsü varsa ve gerçek UIA ağacı yoksa obs.uia_tree alanını boş bırak;
-                # böylece HybridModelRouter yerel Vision (qwen2.5vl:3b) modelini gerçekten tetikler.
+                # böylece HybridModelRouter saf görsel sorularda yerel Vision'ı, eylem/kodda 7B'yi seçer.
                 if obs.uia_tree is None and not obs.screenshot_b64:
                     obs.uia_tree = {
                         "active_window": obs.active_window,
@@ -131,6 +137,38 @@ class CompositeExecutor:
                 return {"ok": True, "result": items, "error": None}
             except Exception as exc:
                 return {"ok": False, "result": None, "error": str(exc)}
+
+        # Ekran görüntüsünü yerel Vision modeliyle salt-okunur analiz et
+        if tool == "desktop.describe_screen":
+            question = str(args.get("question") or "Bu ekranda ne görünüyor? Kısa ve net Türkçe özetle.")
+            shot = self._last_screenshot_b64
+            if not shot and self.deskdive is not None and self._deskdive_ready:
+                try:
+                    fresh = await self.deskdive.observe()
+                    shot = fresh.screenshot_b64
+                except Exception:
+                    shot = None
+            if not shot:
+                return {"ok": False, "result": None, "error": "Ekran görüntüsü alınamadı."}
+            ollama_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+            try:
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    resp = await client.post(
+                        f"{ollama_url}/api/chat",
+                        json={
+                            "model": "qwen2.5vl:3b",
+                            "stream": False,
+                            "options": {"num_ctx": 2048, "temperature": 0.0},
+                            "messages": [
+                                {"role": "user", "content": question, "images": [shot]},
+                            ],
+                        },
+                    )
+                    resp.raise_for_status()
+                    desc = str(resp.json().get("message", {}).get("content", "")).strip()
+                    return {"ok": True, "result": {"description": desc}, "error": None}
+            except Exception as exc:
+                return {"ok": False, "result": None, "error": f"Vision okuma hatası: {exc}"}
 
         # Açık Excel çalışma kitabı salt-okunur denetleyicisi
         if tool == "desktop.inspect_active_excel":

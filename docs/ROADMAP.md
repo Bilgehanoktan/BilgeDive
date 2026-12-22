@@ -1,6 +1,6 @@
 # BilgeDive — Detaylı Genel Plan ve Canlı İlerleme Takibi
 
-> **Genel İlerleme:** **27 / 27 görev doğrulandı (%100)** — Tüm fazlar, açılış güvenlik kapısı, `smoke` hata çıkış kodu, taslak koruması, çift-onay/tekrarlı-hata/salt-okunur döngü kesicisi, `qwen2.5-coder:7b` sohbet+araç ayrımı, gerçek ekran inceleme için otomatik yerel Vision (`qwen2.5vl:3b`) yönlendirmesi, açık Excel çok-sayfalı (`desktop.inspect_active_excel`) denetimi ve hap üzeri `⠿` taşıma + `✕` kapatma doğrulandı (**64/64 `pytest` PASS**).  
+> **Genel İlerleme:** **27 / 27 görev doğrulandı (%100)** — Tüm fazlar, açılış güvenlik kapısı, `smoke` hata çıkış kodu, taslak koruması, çift-onay/tekrarlı-hata/salt-okunur döngü kesicisi, sahte 1. adım `DONE` engeli, `qwen2.5-coder:7b` ana planlayıcı + `desktop.describe_screen` + `desktop.inspect_active_excel` ve DeskDive `--headless` canlı masaüstü + kod yazma doğrulandı (**65/65 `pytest` PASS**).  
 > **Canlı Kabul Notu:** Otomatik testler (`54/54` offscreen), canlı `doctor`/`smoke`, canlı `RegisterHotKey` çakışma engeli ve canlı `qwen2.5vl:3b` görsel çıkarım doğrulandı; etkileşimli masaüstü kabul senaryoları (Not Defteri 3/3, canlı mikrofon, onay kartı ve gizlilik kalkanı canlı denemeleri) izole kullanıcı oturumunda yürütülmelidir.
 
 ---
@@ -52,4 +52,4 @@
 - [x] **4.2** `dev_bridge/agent_delegator.py`: dış CLI kodlama ajanları (`codex`, `claude`, `gemini`, `aider`) keşfi ve onaylı görev delegasyonu
 - [x] **4.3** Kademe 1 Ücretsiz Bulut adaptörleri (`Gemini Free`, `OpenRouter :free`, `Groq`) + yerel `.env` ayar penceresi
 - [x] **4.4** Kademe 2 Ücretli sağlayıcı (native `Anthropic` + `OpenAI` + `Gemini Pro`) adaptörleri ve arayüzden anlık mod geçişi
-- [x] **4.5** Çift-tık başlatıcılar (`BilgeDive.bat`, `BilgeDive-Sesli.bat`, `scripts/start_bilgedive.ps1` otomatik Ollama başlatma ve mutex kilidi dahil), açılış güvenlik kapısı, onay profili seçici ve **64/64 `pytest` PASS**
+- [x] **4.5** Çift-tık başlatıcılar (`BilgeDive.bat`, `BilgeDive-Sesli.bat`, `scripts/start_bilgedive.ps1` otomatik Ollama başlatma ve mutex kilidi dahil), açılış güvenlik kapısı, onay profili seçici ve **65/65 `pytest` PASS**

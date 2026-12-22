@@ -20,6 +20,49 @@ from bilgedive.core.state_machine import transition
 T = TypeVar("T")
 
 
+_ACTION_GOAL_HINTS: tuple[str, ...] = (
+    "not defteri",
+    "notepad",
+    "uygulama",
+    "tıkla",
+    "tikla",
+    "aç",
+    "yaz",
+    "çalıştır",
+    "calistir",
+    "kod",
+    "powershell",
+    "powersheel",
+    "komut",
+    "dosya",
+    "excel",
+    "sheet",
+    "git",
+    "test",
+    "pytest",
+    "entegre",
+    "delege",
+    "gemini",
+    "oluştur",
+    "olustur",
+    "düzenle",
+    "duzenle",
+    "kaydet",
+    "incele",
+    "kontrol et",
+)
+
+
+def _goal_requires_tool_execution(goal: str) -> bool:
+    gl = goal.replace("İ", "i").replace("I", "ı").lower().strip()
+    if not gl:
+        return False
+    # Saf sohbet soruları araç gerektirmez
+    if gl in {"nasılsın", "nasilsin", "merhaba", "selam", "kimsin", "ne yapabilirsin", "yardım", "yardim"}:
+        return False
+    return any(hint in gl for hint in _ACTION_GOAL_HINTS)
+
+
 class KillSwitchTriggered(Exception):
     """Çalışan adım sırasında acil durdurma (kill_event) tetiklendi."""
 
@@ -94,6 +137,7 @@ class HybridOrchestrator:
 
     async def run_task(self, ctx: TaskContext) -> TaskContext:
         self._set_state(ctx, AgentState.OBSERVING)
+        premature_final_retries = 0
 
         try:
             while ctx.state not in (AgentState.DONE, AgentState.ABORTED):
@@ -130,6 +174,44 @@ class HybridOrchestrator:
                 # 2. PLANNING
                 self._set_state(ctx, AgentState.PLANNING)
                 action = await self._await_cancellable(self.router.plan_next(ctx, obs))
+                if action.is_final:
+                    has_real_tool_step = any(not h.tool.startswith("_system.") for h in ctx.history)
+                    if not has_real_tool_step and _goal_requires_tool_execution(ctx.goal):
+                        if premature_final_retries < 1:
+                            premature_final_retries += 1
+                            ctx.history.append(
+                                StepRecord(
+                                    step=ctx.step_index,
+                                    tool="_system.validator",
+                                    args={},
+                                    model_route=action.model_route,
+                                    ok=False,
+                                    ui_changed=False,
+                                    error=(
+                                        "HİÇBİR ARAÇ ÇALIŞTIRILMADAN is_final=true REDDEDİLDİ! "
+                                        "Kullanıcının isteğini gerçekten yerine getirmek için uygun bir araç çağır "
+                                        "(deskdive.desktop_act, dev.write_file, dev.run_command, dev.delegate_agent, "
+                                        "desktop.inspect_active_excel, dev.git_status vb.)."
+                                    ),
+                                )
+                            )
+                            action = await self._await_cancellable(self.router.plan_next(ctx, obs))
+                        if action.is_final:
+                            ctx.final_message = (
+                                "Model hiçbir eylem/araç çalıştırmadan görevi bitirmeye çalıştı; görev tamamlanmadı."
+                            )
+                            self._set_state(ctx, AgentState.ABORTED)
+                            self.audit.log_step(
+                                {
+                                    "task_id": ctx.task_id,
+                                    "step": ctx.step_index,
+                                    "route": action.model_route,
+                                    "event": "PREMATURE_FINAL_REJECTED",
+                                    "rationale": action.rationale,
+                                }
+                            )
+                            break
+
                 if action.is_final:
                     ctx.final_message = action.rationale
                     self._set_state(ctx, AgentState.DONE)
@@ -278,7 +360,16 @@ class HybridOrchestrator:
                 # 5. VERIFYING
                 self._set_state(ctx, AgentState.VERIFYING)
                 post_obs = await self._await_cancellable(self.executor.observe())
-                ui_changed = post_obs.uia_tree != obs.uia_tree
+                ui_changed = (
+                    post_obs.uia_tree != obs.uia_tree
+                    or post_obs.active_window != obs.active_window
+                    or post_obs.process_name != obs.process_name
+                    or (
+                        bool(post_obs.screenshot_b64)
+                        and bool(obs.screenshot_b64)
+                        and post_obs.screenshot_b64 != obs.screenshot_b64
+                    )
+                )
                 ok = bool(exec_result.get("ok", False))
                 error_msg = exec_result.get("error")
 

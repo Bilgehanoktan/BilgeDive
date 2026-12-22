@@ -386,13 +386,61 @@ def test_router_needs_vision_for_screen_inspection_goal_and_no_prompt_placeholde
     assert "Kullanıcıya gösterilecek doğrudan Türkçe yanıt veya sonuç özeti." not in SYSTEM_PROMPT
     router = HybridModelRouter(HybridRouterConfig())
     obs_with_meta = Observation(
-        active_window="Excel",
-        process_name="EXCEL.EXE",
-        uia_tree={"deskdive_ready": True},
+        active_window="Notepad",
+        process_name="notepad.exe",
+        uia_tree=None,
         screenshot_b64="IMG",
     )
-    assert router._needs_vision(obs_with_meta, "ekranda hata var mı excelde incele") is True
+    # Saf görsel okuma sorusu -> Vision (True)
+    assert router._needs_vision(obs_with_meta, "bu pencerede ne yazıyor") is True
+    # Eylem, kod, PowerShell, Excel veya sohbet -> 7B planlayıcı (False)
+    assert router._needs_vision(obs_with_meta, "ekrandaki exceli incele diğer sheetler ile uyuşmayan yapı var mı") is False
+    assert router._needs_vision(obs_with_meta, "Not Defteri'ni aç ve BILGEDIVE TEST yaz") is False
+    assert router._needs_vision(obs_with_meta, "Gemini kod yazsın powershell ile entegre et") is False
     assert router._needs_vision(obs_with_meta, "nasılsın") is False
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_rejects_premature_step1_final_for_action_goal() -> None:
+    import asyncio
+    from bilgedive.core.models import AgentState, TaskContext
+    from bilgedive.core.orchestrator import HybridOrchestrator
+
+    class LazyRouter:
+        async def plan_next(self, ctx: TaskContext, obs: Observation) -> ProposedAction:
+            return ProposedAction(
+                tool="",
+                args={},
+                is_final=True,
+                rationale="Not Defteri'ni açtım (sahte).",
+                model_route="ollama/test",
+            )
+
+    class DummyExec:
+        async def observe(self) -> Observation:
+            return Observation(active_window="Desktop", process_name="explorer.exe")
+
+        async def execute(self, action: ProposedAction) -> dict:
+            return {"ok": True, "result": {}, "error": None}
+
+    events: list[dict] = []
+
+    class MemAudit:
+        def log_step(self, payload: dict) -> None:
+            events.append(payload)
+
+    orch = HybridOrchestrator(
+        executor=DummyExec(),
+        router=LazyRouter(),
+        policy=PolicyEngine(PolicyConfig()),
+        audit=MemAudit(),
+        kill_event=asyncio.Event(),
+    )
+    ctx = TaskContext(task_id="t_lazy", goal="Not Defteri'ni aç ve BILGEDIVE TEST yaz", max_steps=5)
+    res = await orch.run_task(ctx)
+    assert res.state == AgentState.ABORTED
+    assert any(e.get("event") == "PREMATURE_FINAL_REJECTED" for e in events)
+    assert res.final_message is not None and "tamamlanmadı" in res.final_message
 
 
 def test_excel_inspector_detects_missing_sheet_and_missing_primary_key(tmp_path: Path) -> None:

@@ -28,6 +28,7 @@ blocked_window_keywords:
 # Yalnızca güvenilir yerel masaüstü/editör süreçleri Tier 2 otomatik onayına dahildir (tarayıcı/terminal onay gerektirir)
 trusted_processes_for_tier2:
   - notepad.exe
+  - notepad
   - code.exe
   - cursor.exe
   - explorer.exe
@@ -38,6 +39,7 @@ trusted_processes_for_tier2:
 tool_tiers:
   # DeskDive MCP & Masaüstü Okuma araçları
   desktop.inspect_active_excel: 0
+  desktop.describe_screen: 0
   deskdive.desktop_observe: 0
   deskdive.session_status: 0
   deskdive.overlay_annotate: 1
